@@ -122,8 +122,11 @@ int attack(const Compiled& c, const char* self, const char* name, std::uint16_t 
 int main(int argc, char** argv) {
 #if defined(__linux__)
     if (argc >= 5 && !std::strcmp(argv[1], "attack"))
-        return run_attack(argv[2], static_cast<std::uint16_t>(std::atoi(argv[3])),
-                          static_cast<std::uint16_t>(std::atoi(argv[4])));
+        // _exit, not return: the sandboxed attacker must not run atexit hooks.
+        // under ASan, LeakSanitizer's exit-time scan needs ptrace + /proc, which
+        // the sandbox (rightly) denies, and it replaces our exit code with its own.
+        _exit(run_attack(argv[2], static_cast<std::uint16_t>(std::atoi(argv[3])),
+                         static_cast<std::uint16_t>(std::atoi(argv[4]))));
     const auto real = probe_host();
     if (real.landlock_abi < 4) return skip("net_landlock_test", "landlock net needs abi 4");
     char self[4096]{};

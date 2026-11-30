@@ -69,7 +69,14 @@ int guest() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 2 && std::strcmp(argv[1], "--guest") == 0) return guest();
+    // _exit, not return: the sandboxed guest must not run atexit hooks. under
+    // ASan, LeakSanitizer's exit-time scan needs ptrace + /proc, which the
+    // sandbox denies, and it replaces our exit code with its own.
+    if (argc == 2 && std::strcmp(argv[1], "--guest") == 0) {
+        const int rc = guest();
+        std::fflush(nullptr);
+        _exit(rc);
+    }
 
     const auto host = probe_host();
     if (!host.user_namespaces || !host.mount_namespaces)

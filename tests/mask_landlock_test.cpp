@@ -250,7 +250,10 @@ int attack(const Compiled& c, const char* self, const char* name, const Fixture&
 
 int main(int argc, char** argv) {
 #if defined(__linux__)
-    if (argc >= 5 && !std::strcmp(argv[1], "attack")) return run_attack(argv[2], argv[3], argv[4]);
+    // _exit, not return: the sandboxed attacker must not run atexit hooks.
+    // under ASan, LeakSanitizer's exit-time scan needs ptrace + /proc, which
+    // the sandbox (rightly) denies, and it replaces our exit code with its own.
+    if (argc >= 5 && !std::strcmp(argv[1], "attack")) _exit(run_attack(argv[2], argv[3], argv[4]));
 
     const auto real = probe_host();
     if (real.landlock_abi == 0) return skip("mask_landlock_test", "no landlock");
