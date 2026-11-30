@@ -425,6 +425,69 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- a file bind onto a file that already exists under a ro bind ----
+    //
+    // the mount target for a FILE bind is created with open(O_CREAT). it used
+    // to be opened O_WRONLY without O_EXCL, so when the target already existed
+    // -- a trusted file in the workspace, handed in read-only on top of a
+    // read-only parent -- the open asked for write access to an existing file
+    // on a read-only mount and failed EROFS. whether a spawn failed depended
+    // on which files existed at that moment, which is how it surfaced: an
+    // agent's shell failing with errno 30 now and then. the target only has to
+    // EXIST; setup must succeed and leave the file's bytes alone.
+    {
+        char dir[] = "/tmp/clay-rofile-XXXXXX";
+        if (::mkdtemp(dir) != nullptr) {
+            char inside[256], src[256];
+            std::snprintf(inside, sizeof inside, "%s/Makefile", dir);
+            std::snprintf(src, sizeof src, "%s.src", dir);
+            for (const char* f : {static_cast<const char*>(inside), static_cast<const char*>(src)}) {
+                int fd = ::open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (fd >= 0) {
+                    ssize_t wr = ::write(fd, "KEEP", 4);
+                    (void)wr;
+                    ::close(fd);
+                }
+            }
+            auto pol = Policy<Draft>{}
+                           .ro_bind("/usr", "/usr")
+                           .bind_try("/lib", "/lib")
+                           .bind_try("/lib64", "/lib64")
+                           .bind_try("/bin", "/bin")
+                           .ro_bind(dir, "/work")
+                           .ro_bind(src, "/work/Makefile")   // target exists, parent is ro
+                           .proc_fs("/proc")
+                           .dev_fs("/dev")
+                           .workdir("/")
+                           .syscall_profile(profiles::compiler())
+                           .seal();
+            auto c = compile(pol, probe_host());
+            CHECK(c.has_value());
+            if (c) {
+                const char* av[] = {"/bin/true", nullptr};
+                Command cmd{"/bin/true", av, nullptr};
+                auto s = spawn(c->plan, cmd);
+                if (!s)
+                    std::fprintf(stderr, "  ro file bind: did not start: %.*s errno=%d\n",
+                                 static_cast<int>(s.error().mechanism.size()),
+                                 s.error().mechanism.data(), s.error().sys_errno);
+                CHECK(s.has_value());
+                if (s) {
+                    int st = 0;
+                    ::waitpid(s->pid, &st, 0);
+                    if (s->pidfd >= 0) ::close(s->pidfd);
+                    const int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+                    if (code != 0)
+                        std::fprintf(stderr, "  ro file bind: setup failed (exit %d)\n", code);
+                    CHECK_EQ(code, 0);
+                }
+            }
+            ::unlink(inside);
+            ::unlink(src);
+            ::rmdir(dir);
+        }
+    }
+
     // ---- why bind_fd resolves to a path, pinned ------------------------
     //
     // mounts.hpp explains that binding a descriptor would be better than

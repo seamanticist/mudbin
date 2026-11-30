@@ -237,10 +237,17 @@ bool mkdir_p_beneath(int root_fd, const char* rel, std::uint32_t mode, char* scr
         start = end + 1;
     }
 
-    // create the final component, still confined.
+    // create the final component, still confined. O_EXCL: a target that
+    // already exists only has to EXIST -- a bind lands on it -- so it must
+    // never be opened for writing. Without O_EXCL an existing file under a
+    // read-only bind earlier in the plan failed with EROFS (and a running
+    // binary with ETXTBSY): spawns failed or not depending on which files
+    // happened to exist. With O_EXCL the kernel reports EEXIST before it asks
+    // for write access.
     bool ok = true;
     if (start < n) {
-        long fd = open_beneath(dir, scratch + start, O_WRONLY | O_CREAT | O_CLOEXEC, mode);
+        long fd = open_beneath(dir, scratch + start,
+                               O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
         if (fd < 0) {
             *err = errno;
             ok = (errno == EEXIST);
@@ -422,8 +429,10 @@ bool touch_file(const char* path, std::uint32_t mode, char* scratch, std::size_t
         }
     }
 
+    // O_EXCL for the reason in mkdir_p_beneath: an existing target is fine as
+    // it is, and asking to write it fails on a read-only mount (EROFS).
     long fd = sys(SYS_openat, AT_FDCWD, reinterpret_cast<long>(path),
-                  O_WRONLY | O_CREAT | O_CLOEXEC, static_cast<long>(mode));
+                  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, static_cast<long>(mode));
     if (fd < 0) return errno == EEXIST;
     sys(SYS_close, fd);
     return true;
