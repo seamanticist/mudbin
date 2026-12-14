@@ -1,7 +1,7 @@
 // path shapes: the matcher, not the rules.
 //
 // This tests the MECHANISM claybin owns. Which shapes matter is an embedder's
-// policy (see agentty's trust-handoff table); what claybin has to get right is
+// policy (see xibe's trust-handoff table); what claybin has to get right is
 // the matching, and it has a sharp edge in both directions that this pins:
 //
 //   too loose  a substring test matches ".gitignore" for ".git". a rule that
@@ -61,7 +61,7 @@ int main() {
         return shape_matches(p, rs, &t) ? static_cast<long>(t) : -1;
     };
 
-    CHECK_EQ(tag_of("/w/.agentty/hooks.json"), 1L);
+    CHECK_EQ(tag_of("/w/.xibe/hooks.json"), 1L);
     CHECK_EQ(tag_of("/w/.git/config"), 2L);
     CHECK_EQ(tag_of("/w/.mygit/../.git/hooks"), 2L);  // renamed dir, real .git
     CHECK_EQ(tag_of("/w/key.pem"), 3L);

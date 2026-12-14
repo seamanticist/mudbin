@@ -84,7 +84,7 @@ endif()
 # builds everywhere (its tests run in CI on a linux runner), spawn.cpp calls
 # the AppContainer/Job/CreateProcess APIs and only exists on windows.
 # Conditional rather than unconditional so the MSVC/MinGW library link keeps
-# working for agentty's settings pane (which compiles plans on windows to
+# working for xibe's settings pane (which compiles plans on windows to
 # preview walls) while the apply step only lands where it can work.
 if(WIN32)
   target_sources(claybin PRIVATE src/windows/spawn.cpp)
@@ -119,7 +119,7 @@ target_link_libraries(claybin PUBLIC)
 #
 # claybin-audit reports what THIS host enforces, which means it calls
 # probe_host() and cgroup::probe() -- the POSIX-only sources above. The
-# library still builds everywhere (agentty's settings pane compiles a plan on
+# library still builds everywhere (xibe's settings pane compiles a plan on
 # macOS and Windows to preview the walls), but a tool that measures a live
 # kernel has nothing to measure off one.
 #

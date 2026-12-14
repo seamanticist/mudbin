@@ -221,7 +221,7 @@ int main(int argc, char** argv) {
     }
 
     // -- a cap above the inherited hard limit still spawns ------------------
-    // a pi had nproc hard=3335 and agentty asks for 4096. raising a hard limit
+    // a pi had nproc hard=3335 and xibe asks for 4096. raising a hard limit
     // is EPERM, so every spawn died. the host's lower limit should just win.
     {
         pid_t kid = ::fork();

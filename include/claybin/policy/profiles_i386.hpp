@@ -371,7 +371,7 @@ inline SyscallPolicy compiler_with_network() {
 }
 
 // socket()/socketpair() only for the families real tools use, as the host's
-// native rule. agentty applies this; a bare policy leaves it to the caller.
+// native rule. xibe applies this; a bare policy leaves it to the caller.
 inline SyscallPolicy& add_socket_families(SyscallPolicy& p) {
     static constexpr std::uint32_t kFamilies[] = {1 /* AF_UNIX */, 2 /* AF_INET */,
                                                   10 /* AF_INET6 */};

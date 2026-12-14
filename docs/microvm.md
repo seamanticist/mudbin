@@ -45,7 +45,7 @@ now and sets `isolation(Isolation::microvm)`. nothing else changes for them.
     paths, read-only where the policy says so. nothing else of the host exists
     in the guest.
   - network: none means no network device. a proxy policy means a vsock
-    channel to the host-side proxy agentty already runs, so the same
+    channel to the host-side proxy xibe already runs, so the same
     allowlist still applies.
   - memory and cpu limits become the vm's ram and vcpu count. these are hard
     limits by construction.

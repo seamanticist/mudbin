@@ -372,7 +372,7 @@ int main(int argc, char** argv) {
         const std::string sock_env = "CLAY_PATHNAME_SOCK=" + sock_path;
 
         // The policy under test: network authority AND its own namespace,
-        // which is what agentty's default posture builds.
+        // which is what xibe's default posture builds.
         auto proxied = [&](std::uint16_t probe_port, const std::string& probe_sock) {
             return Policy<Draft>{}
                 .ro_bind("/usr", "/usr")

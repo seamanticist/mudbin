@@ -34,7 +34,7 @@ namespace {
 // which includes `"` and `\`. interpolated raw, such a path terminates the
 // string literal early and the remainder is reparsed AS SBPL -- profile
 // rejection at best, an injected `(allow default)` at worst. this is the same
-// hazard agentty's sbpl_escape() exists for, and it belongs here, below the
+// hazard xibe's sbpl_escape() exists for, and it belongs here, below the
 // caller, so every user of the backend gets it.
 //
 // a control character cannot be represented in an SBPL string at all, so a

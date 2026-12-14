@@ -487,7 +487,7 @@ class Policy<Draft> {
     // relative priority under contention (cgroup2 cpu.weight, 1-10000, the
     // default being 100). NOT a ceiling: an idle machine still gives the
     // guest every core. that is what makes it safe to default where a quota
-    // is not -- see the call site in agentty's build_policy.
+    // is not -- see the call site in xibe's build_policy.
     Policy&& cpu_weight(std::uint64_t w) && {
         data_.resources.cpu_weight = Count{w};
         return std::move(*this);

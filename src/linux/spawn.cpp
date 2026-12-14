@@ -266,7 +266,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         // fork copies them, and the shepherd below never execs -- it becomes
         // pid 1 of the new pid namespace and sits in waitpid() for the
         // guest's lifetime. So without this it runs the EMBEDDER's handlers:
-        // agentty installs a crash handler that writes a report, and a test
+        // xibe installs a crash handler that writes a report, and a test
         // binary installs one that prints "test case CRASHED". Both then fire
         // from inside the sandbox, on a process the embedder does not know
         // exists, and the report names the wrong process.

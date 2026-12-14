@@ -78,7 +78,7 @@ bool sysctl_u32(const char* name, std::uint32_t& out) {
 // everything, so entering it in a probe process would be pointless -- which is
 // why this only COMPILES the profile, in a throwaway child, and never applies
 // one to the caller. a sandbox is irreversible: once this process enters a
-// profile it cannot leave, so probing in-process would confine agentty itself.
+// profile it cannot leave, so probing in-process would confine xibe itself.
 bool probe_seatbelt() {
     pid_t pid = ::fork();
     if (pid < 0) return false;

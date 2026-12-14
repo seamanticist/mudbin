@@ -26,7 +26,7 @@
 //
 // So the matching lives here, next to path::covers and path::normalize, which
 // exist for the same reason. What a caller does with a match is its own
-// business -- agentty refuses agent-authored writes to host-executed paths;
+// business -- xibe refuses agent-authored writes to host-executed paths;
 // something else might just log them.
 //
 // ── What this is NOT ───────────────────────────────────────────────────

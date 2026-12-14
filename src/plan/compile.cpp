@@ -53,7 +53,7 @@ std::optional<std::vector<std::string>> list_dir_entries(const std::string& dir,
 //
 // Shimmed rather than #ifdef'd at each of the four call sites, because the
 // surrounding code is PORTABLE by design: compile() turns a policy into a
-// plan on any host (the file's own header says so, and agentty's settings
+// plan on any host (the file's own header says so, and xibe's settings
 // pane calls it on macOS and Windows to preview the walls). Only apply() is
 // linux-only. A bare <unistd.h> broke that promise and took the whole MinGW
 // build down with it -- `'::getuid' has not been declared`.
@@ -1370,7 +1370,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             // the only ways to express it are to grant each SIBLING instead of
             // the parent, or to mask the path with a mount -- which is what
             // MountKind::file over an empty file does, and is how a caller
-            // should spell a credential mask. see agentty's kAlwaysMasked.
+            // should spell a credential mask. see xibe's kAlwaysMasked.
             if (allowed == 0) continue;
             b.op(OpCode::landlock_rule, LandlockRuleOp{b.intern(g.path), allowed});
         }
@@ -1629,7 +1629,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // it kills a foreign syscall convention -- so this is `partial`, not
         // `none`.
         //
-        // found by agentty's settings pane: its "syscall filter: off" row
+        // found by xibe's settings pane: its "syscall filter: off" row
         // compiled to SyscallPolicy::everything() and the report cheerfully
         // said `strong syscall.filter`, which would have put a green wall on
         // screen for a filter the user had just turned off.

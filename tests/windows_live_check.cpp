@@ -63,7 +63,7 @@ int run_in(const windows::Compiled& c, const char* cmd) {
     return static_cast<int>(code);
 }
 
-// the agentty shape: stdout/stderr are ANONYMOUS PIPE handles, not the NUL
+// the xibe shape: stdout/stderr are ANONYMOUS PIPE handles, not the NUL
 // device. insider builds are known to drift exactly here -- a guest whose
 // console must attach while its inherited handles are pipes dies during dll
 // init (0xc0000142) even though the same guest with NUL handles runs. this
@@ -209,11 +209,11 @@ int main() {
     // createAppContainerProfile with capability sets is exactly where
     // insider builds drift: a set that fails here fails at SPAWN TIME with
     // a child that dies during dll init (0xc0000142), which no compile-time
-    // check can see. the probe runs the agentty shape (internetClient +
+    // check can see. the probe runs the xibe shape (internetClient +
     // privateNetworkClientServer, the two entries of kNetworkCapabilities)
     // and the single-cap shape, and pins what actually runs.
     {
-        // the agentty shape: allow_network + both canonical caps.
+        // the xibe shape: allow_network + both canonical caps.
         auto net_pol = Policy<Draft>{}
                           .read("C:\\Windows")
                           .execute("C:\\Windows\\System32")
@@ -247,9 +247,9 @@ int main() {
         }
     }
 
-    // -- pipes: the agentty exec chain hands stdout/stderr as PIPE handles --
+    // -- pipes: the xibe exec chain hands stdout/stderr as PIPE handles --
     // every check above ran with NUL-device handles. the full exec chain in
-    // agentty hands anonymous pipes, which is where the 0xc0000142 deaths
+    // xibe hands anonymous pipes, which is where the 0xc0000142 deaths
     // were observed. pin both shapes: NUL and pipe must agree.
     {
         const int rp = run_in_pipe(*c, "echo piped");
@@ -257,14 +257,14 @@ int main() {
         CHECK_EQ(rp, 0);
     }
 
-    // -- the agentty shape, in full: ACL-stamped grants, own profile name --
-    // agentty's adapter opts into allow_host_acl_mutation and spawns under
-    // the "agentty" profile. anything that only bites in that combination
+    // -- the xibe shape, in full: ACL-stamped grants, own profile name --
+    // xibe's adapter opts into allow_host_acl_mutation and spawns under
+    // the "xibe" profile. anything that only bites in that combination
     // (a stale ACE, a stamp on a system dir) is invisible to the checks
     // above, so it is pinned here with the real Options.
     {
         ::clay::windows::Options ag_opts;
-        ag_opts.profile_name = "agentty.livecheck";
+        ag_opts.profile_name = "xibe.livecheck";
         ag_opts.allow_host_acl_mutation = true;
         auto ag_pol = Policy<Draft>{}
                           .read("C:\\Windows")
@@ -277,23 +277,23 @@ int main() {
         auto ac = windows::compile(ag_pol, host, ag_opts);
         CHECK(ac.has_value());
         if (ac) {
-            const int ra = run_in_pipe(*ac, "echo agentty-shape");
-            std::fprintf(stderr, "agentty-shape guest (acl stamps, own profile): exit %d\n", ra);
+            const int ra = run_in_pipe(*ac, "echo xibe-shape");
+            std::fprintf(stderr, "xibe-shape guest (acl stamps, own profile): exit %d\n", ra);
             CHECK_EQ(ra, 0);
         }
-        ::DeleteAppContainerProfile(L"agentty.livecheck");
+        ::DeleteAppContainerProfile(L"xibe.livecheck");
 
-        // the exact agentty PROFILE NAME: the chain in agentty dies with
+        // the exact xibe PROFILE NAME: the chain in xibe dies with
         // 0xc0000142 while every check here runs -- the last remaining delta
-        // was the profile name. if "agentty" dies where "agentty.livecheck"
+        // was the profile name. if "xibe" dies where "xibe.livecheck"
         // lives, the name (or its on-disk state) is the poison.
         {
-            ag_opts.profile_name = "agentty";
+            ag_opts.profile_name = "xibe";
             auto ac2 = windows::compile(ag_pol, host, ag_opts);
             CHECK(ac2.has_value());
             if (ac2) {
-                const int rap = run_in_pipe(*ac2, "echo agentty-name");
-                std::fprintf(stderr, "agentty-profile-name guest: exit %d\n", rap);
+                const int rap = run_in_pipe(*ac2, "echo xibe-name");
+                std::fprintf(stderr, "xibe-profile-name guest: exit %d\n", rap);
                 CHECK_EQ(rap, 0);
             }
         }

@@ -120,7 +120,7 @@ int main(int argc, char** argv) {
                    .ro_bind(self, kGuestPath)
                    .connect("", 0)
                    .proxied_netns()
-                   // agentty's posture closes inherited fds, and that sweep
+                   // xibe's posture closes inherited fds, and that sweep
                    // runs in a process that inherited the listener. the bug
                    // this catches was invisible without it.
                    .syscall_profile(profiles::compiler_with_network())

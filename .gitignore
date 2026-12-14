@@ -4,6 +4,6 @@ compile_commands.json
 
 # agent state. never commit: the rag index embeds learned memory, which can
 # contain credentials and host details that have nothing to do with this repo.
-.agentty/
+.xibe/
 .agents/
 .claude/

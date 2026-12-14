@@ -283,7 +283,7 @@ class FsAuthority {
     // whether the mount-implied authority should REPLACE the explicit one, so
     // conflating the two silently discarded every deny.
     //
-    // that was a real bug, found by agentty masking ~/.aws under a
+    // that was a real bug, found by xibe masking ~/.aws under a
     // deliberately permissive scope: with only `.deny()` calls the authority
     // reported nothing, the implied grants replaced it wholesale, and the
     // credentials stayed readable. the mask looked applied and enforced
@@ -326,7 +326,7 @@ class FsAuthority {
             // the one the MOUNTS imply, and that happens after normalize(), so
             // a deny on a path some later bind covers is doing real work.
             //
-            // dropping it is how agentty's credential mask enforced nothing --
+            // dropping it is how xibe's credential mask enforced nothing --
             // `.deny("~/.aws")` with no matching `.grant()` vanished at seal(),
             // and ~/.aws stayed readable through the $HOME bind. a rule that
             // disappears between being written and being compiled is the worst
