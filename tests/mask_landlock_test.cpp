@@ -256,7 +256,7 @@ int main(int argc, char** argv) {
     if (argc >= 5 && !std::strcmp(argv[1], "attack")) _exit(run_attack(argv[2], argv[3], argv[4]));
 
     const auto real = probe_host();
-    if (real.landlock_abi == 0) return skip("mask_landlock_test", "no landlock");
+    if (real.landlock_abi < kLandlockAbiFloor) return skip("mask_landlock_test", "landlock abi below floor");
     const Fixture f = make_fixture();
     char self[4096]{};
     const ssize_t n = ::readlink("/proc/self/exe", self, sizeof self - 1);

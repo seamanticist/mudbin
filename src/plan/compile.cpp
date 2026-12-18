@@ -87,14 +87,13 @@ constexpr std::uint32_t kRlimitNofile = 7;
 constexpr std::uint32_t kRlimitAs = 9;
 constexpr std::uint32_t kRlimitNproc = 6;
 
-// translate our portable rights to landlock's bits, clamped to what the host's
-// abi actually understands. asking for a bit the kernel does not know makes
-// landlock_create_ruleset fail outright, so clamping is required, not polite.
+// translate our portable rights to landlock's bits. every bit here exists at
+// the abi floor (kLandlockAbiFloor).
 //
 // the result is also masked against handled_access() by the caller: landlock
 // rejects a rule whose allowed_access is not a subset of the ruleset's handled
 // set, which is a very easy way to turn a working sandbox into a blanket deny.
-std::uint64_t to_landlock(FileRights r, std::uint32_t abi) {
+std::uint64_t to_landlock(FileRights r) {
     std::uint64_t out = 0;
     if (r.any(FileRights{FileRights::kExecute})) out |= kLlExecute;
     if (r.any(FileRights{FileRights::kWriteFile})) out |= kLlWriteFile;
@@ -107,9 +106,9 @@ std::uint64_t to_landlock(FileRights r, std::uint32_t abi) {
     if (r.any(FileRights{FileRights::kMakeSym})) out |= kLlMakeSym;
     if (r.any(FileRights{FileRights::kMakeSpecial}))
         out |= kLlMakeChar | kLlMakeSock | kLlMakeFifo | kLlMakeBlock;
-    if (abi >= 2 && r.any(FileRights{FileRights::kRename})) out |= kLlRefer;
-    if (abi >= 3 && r.any(FileRights{FileRights::kTruncate})) out |= kLlTruncate;
-    if (abi >= 5 && r.any(FileRights{FileRights::kIoctlDev})) out |= kLlIoctlDev;
+    if (r.any(FileRights{FileRights::kRename})) out |= kLlRefer;
+    if (r.any(FileRights{FileRights::kTruncate})) out |= kLlTruncate;
+    if (r.any(FileRights{FileRights::kIoctlDev})) out |= kLlIoctlDev;
     // connecting to a PATHNAME unix socket, granted wherever read is.
     //
     // "may read this path" and "may talk to a socket at this path" are the
@@ -117,8 +116,7 @@ std::uint64_t to_landlock(FileRights r, std::uint32_t abi) {
     // guest that can open files in a directory can already see what is there.
     // Granting it with read keeps the vocabulary at one concept instead of
     // adding a FileRights bit every caller would have to remember.
-    if (abi >= 9 && r.any(FileRights{FileRights::kReadFile}))
-        out |= kLlResolveUnix;
+    if (r.any(FileRights{FileRights::kReadFile})) out |= kLlResolveUnix;
     return out;
 }
 
@@ -130,7 +128,7 @@ constexpr std::uint64_t kLlConnectTcp = 1ull << 1;
 constexpr std::uint64_t kLlBindUdp = 1ull << 2;        // abi 10
 constexpr std::uint64_t kLlConnectSendUdp = 1ull << 3; // abi 10
 
-// the full set of rights a ruleset governs, for this abi. anything not in here
+// the full set of rights a ruleset governs at the abi floor. anything not in here
 // is simply not mediated by landlock, so the report must not claim it is.
 //
 // IMPORTANT: only ever ask for bits we actually know about. landlock keeps
@@ -139,13 +137,11 @@ constexpr std::uint64_t kLlConnectSendUdp = 1ull << 3; // abi 10
 // unmediated, which is the failure mode worth hunting. the FileRights
 // vocabulary covers the abi-5 filesystem set plus RESOLVE_UNIX (abi 9); abi
 // 10's UDP rules live on the NET side, see handled_net.
-std::uint64_t handled_access(std::uint32_t abi) {
+std::uint64_t handled_access() {
     std::uint64_t h = kLlExecute | kLlWriteFile | kLlReadFile | kLlReadDir | kLlRemoveDir |
                       kLlRemoveFile | kLlMakeChar | kLlMakeDir | kLlMakeReg | kLlMakeSock |
-                      kLlMakeFifo | kLlMakeBlock | kLlMakeSym;
-    if (abi >= 2) h |= kLlRefer;
-    if (abi >= 3) h |= kLlTruncate;
-    if (abi >= 5) h |= kLlIoctlDev;
+                      kLlMakeFifo | kLlMakeBlock | kLlMakeSym | kLlRefer | kLlTruncate |
+                      kLlIoctlDev;
     // abi 9: pathname unix sockets.
     //
     // THE GAP THIS CLOSES, measured rather than assumed. Without this bit in
@@ -155,7 +151,7 @@ std::uint64_t handled_access(std::uint32_t abi) {
     // can talk to. The host's dbus, docker and database sockets are all
     // pathname sockets. Abstract sockets were already covered by scoping
     // (abi 6); this is the other half.
-    if (abi >= 9) h |= kLlResolveUnix;
+    h |= kLlResolveUnix;
     return h;
 }
 
@@ -200,13 +196,16 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     if (d.isolation == Isolation::microvm)
         return std::unexpected(Error{Errc::unsupported, "microvm backend not implemented"});
 
+    // every abi-gated branch below assumes the floor; an older kernel is refused
+    // outright instead of degraded.
+    if (host.landlock_abi < kLandlockAbiFloor)
+        return std::unexpected(Error{Errc::unsupported, "landlock abi below floor", 0});
+
     if (d.isolation == Isolation::hardened_process) {
         // hardened means every wall, no exceptions. if the host cannot do one
         // of them, the caller asked for a guarantee we cannot give.
         if (!host.seccomp)
             return std::unexpected(Error{Errc::unsupported, "hardened: seccomp", 0});
-        if (host.landlock_abi == 0)
-            return std::unexpected(Error{Errc::unsupported, "hardened: landlock", 0});
         if (!host.user_namespaces)
             return std::unexpected(Error{Errc::unsupported, "hardened: user namespaces", 0});
     }
@@ -251,22 +250,15 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
 
     // no netns, but the supervisor offered a proxy on the host loopback: the
     // guest keeps the host network stack and landlock narrows it to that one
-    // port (see PolicyData::host_proxy_port). needs landlock net (abi 4);
-    // without it the request cannot be kept, so compile refuses rather than
-    // hand the guest the open host network it was supposed to be denied.
+    // port (see PolicyData::host_proxy_port).
     const bool host_proxy_fallback = wants_net && d.netns_with_loopback
         && !host.net_namespaces && d.host_proxy_port != 0;
-    if (host_proxy_fallback && host.landlock_abi < 4)
-        return std::unexpected(Error{Errc::unsupported,
-            "no network namespace, and landlock is too old (abi < 4) to pin the "
-            "guest to the supervisor's proxy"});
     // no netns and NO network authority: landlock net can still say "no TCP,
     // no UDP" -- handle the rights and grant none. this turns "no network" on
     // a userns-less host from a refusal (or worse, the open host network) into
     // a kernel wall. ICMP ping sockets are outside landlock's net model, so
     // the seccomp phase refuses them for both of these fallbacks.
-    const bool landlock_net_deny = !wants_net && !host.net_namespaces
-        && host.landlock_abi >= 4;
+    const bool landlock_net_deny = !wants_net && !host.net_namespaces;
     const bool no_netns_net_wall = host_proxy_fallback || landlock_net_deny;
 
     if (unshare_flags) b.op(OpCode::unshare, UnshareOp{unshare_flags});
@@ -1039,8 +1031,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     }
 
     // -- phase: landlock ---------------------------------------------------
-    if (host.landlock_abi > 0) {
-        const std::uint64_t handled = handled_access(host.landlock_abi);
+    {
+        const std::uint64_t handled = handled_access();
 
         // landlock can also mediate TCP bind/connect by port, from abi 4. that is
         // a real second wall rather than a nicety: a network namespace is
@@ -1061,7 +1053,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             && std::any_of(d.net.endpoints().begin(), d.net.endpoints().end(),
                            [](const NetEndpoint& e) { return e.port != 0; });
         std::uint64_t handled_net = 0;
-        const bool want_net_rules = host.landlock_abi >= 4 && net_by_port;
+        const bool want_net_rules = net_by_port;
         if (want_net_rules || no_netns_net_wall) {
             handled_net = kLlBindTcp | kLlConnectTcp;
             // UDP, where the kernel knows it. WITHOUT this the port
@@ -1069,8 +1061,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             // datagram anywhere -- measured: `NetMode::Ports` with 443
             // allowed reached both 1.1.1.1:53 and the LAN over UDP. A port
             // allowlist that one protocol walks past is not an allowlist.
-            if (host.landlock_abi >= 10)
-                handled_net |= kLlBindUdp | kLlConnectSendUdp;
+            handled_net |= kLlBindUdp | kLlConnectSendUdp;
         }
 
         // when a tree was built, landlock rules apply to the SANDBOX paths, not
@@ -1175,7 +1166,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 for (const auto& a : effective.grants()) {
                     if (a.path == g.path || a.rights.is_nothing()) continue;
                     if (path::covers(a.path, g.path))
-                        above |= to_landlock(a.rights, host.landlock_abi) & handled;
+                        above |= to_landlock(a.rights) & handled;
                 }
                 if (above) lost[g.path] = above;
             }
@@ -1199,7 +1190,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 return best;
             };
             auto rights_at = [&](const std::string& p) {
-                return to_landlock(effective.effective(p), host.landlock_abi) & handled;
+                return to_landlock(effective.effective(p)) & handled;
             };
 
             // pass 1: every directory on some mask's chain, and which of its
@@ -1325,7 +1316,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             // a rule may only allow what the ruleset handles. masking here
             // rather than trusting the translation keeps a future FileRights
             // bit from silently breaking every sandbox.
-            std::uint64_t allowed = to_landlock(g.rights, host.landlock_abi) & handled;
+            std::uint64_t allowed = to_landlock(g.rights) & handled;
             // a pure deny emits NO landlock rule, and this is a kernel limit
             // rather than a choice.
             //
@@ -1438,18 +1429,16 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // guest can have network and still be unable to reach the host's abstract
         // sockets, which the namespace approach cannot express.
         std::uint64_t scoped = 0;
-        if (host.landlock_abi >= 6) {
-            constexpr std::uint64_t kLlScopeAbstractUnix = 1ull << 0;
-            constexpr std::uint64_t kLlScopeSignal = 1ull << 1;
+        constexpr std::uint64_t kLlScopeAbstractUnix = 1ull << 0;
+        constexpr std::uint64_t kLlScopeSignal = 1ull << 1;
 
-            // both are unconditional, because scoping is about crossing the
-            // sandbox BOUNDARY and no policy grants that. talking to a port is
-            // not permission to talk to arbitrary host daemons, and the guest can
-            // still signal its own children either way -- kProcSignalSelfTree is
-            // about the guest's own tree, which scoping never touches.
-            scoped |= kLlScopeAbstractUnix;
-            scoped |= kLlScopeSignal;
-        }
+        // both are unconditional, because scoping is about crossing the
+        // sandbox BOUNDARY and no policy grants that. talking to a port is
+        // not permission to talk to arbitrary host daemons, and the guest can
+        // still signal its own children either way -- kProcSignalSelfTree is
+        // about the guest's own tree, which scoping never touches.
+        scoped |= kLlScopeAbstractUnix;
+        scoped |= kLlScopeSignal;
 
         b.op(OpCode::landlock_enforce,
              LandlockEnforceOp{handled,
@@ -1473,11 +1462,11 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             const auto& gs = effective.grants();
             for (const auto& g : gs) {
                 if (g.rights.is_nothing()) continue;   // masks: handled above
-                const std::uint64_t mine = to_landlock(g.rights, host.landlock_abi) & handled;
+                const std::uint64_t mine = to_landlock(g.rights) & handled;
                 for (const auto& a : gs) {
                     if (a.rights.is_nothing() || a.path == g.path) continue;
                     if (!path::covers(a.path, g.path)) continue;
-                    unenforced |= (to_landlock(a.rights, host.landlock_abi) & handled) & ~mine;
+                    unenforced |= (to_landlock(a.rights) & handled) & ~mine;
                 }
             }
         }
@@ -1503,10 +1492,6 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             report.record(CapId::net_isolation, Enforcement::strong,
                           "landlock net (per-port TCP)");
         }
-    } else if (!building_tree) {
-        degrade(CapId::fs_read);
-        degrade(CapId::fs_write);
-        degrade(CapId::fs_exec);
     }
 
     // -- phase: seccomp (last wall) ---------------------------------------

@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (host.landlock_abi == 0 || !host.user_namespaces) {
+    if (host.landlock_abi < kLandlockAbiFloor || !host.user_namespaces) {
         std::fprintf(stderr, "skip broker_test: host lacks landlock/userns\n");
         return 0;
     }

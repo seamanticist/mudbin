@@ -189,32 +189,19 @@ int main() {
         CHECK(c->plan.well_ordered());
     }
 
-    // -- a weak host degrades LOUDLY --------------------------------------
+    // -- below the landlock abi floor, compile refuses ---------------------
     {
-        HostCapabilities old_kernel;
-        old_kernel.user_namespaces = true;
-        old_kernel.mount_namespaces = true;
-        old_kernel.pid_namespaces = true;
-        old_kernel.net_namespaces = true;
-        old_kernel.seccomp = true;
-        old_kernel.no_new_privs = true;
-        old_kernel.landlock_abi = 0;  // no landlock
-        // and no usable cgroups either
-        old_kernel.cgroups = cgroup::Availability::unusable;
-
-        auto pol = Policy<Draft>{}
-                       .read("/usr")
-                       .syscall_profile(profiles::base())
-                       .seal();
-        auto c = compile(pol, old_kernel);
-        CHECK(c.has_value());
-        // filesystem is NOT enforced, and the report says so rather than lying
-        CHECK(c->guarantees.strength(CapId::fs_read) == Enforcement::none);
-        CHECK(!c->guarantees.witness<cap::FilesystemRead>().has_value());
-        CHECK(!c->degraded.empty());
-        CHECK(!c->plan.has(OpCode::landlock_enforce));
-        // but seccomp still went in
-        CHECK(c->plan.has(OpCode::seccomp_install));
+        for (std::uint32_t abi : {0u, 5u, 10u}) {
+            auto old_kernel = HostCapabilities::modern_linux();
+            old_kernel.landlock_abi = abi;
+            auto pol = Policy<Draft>{}
+                           .read("/usr")
+                           .syscall_profile(profiles::base())
+                           .seal();
+            auto c = compile(pol, old_kernel);
+            CHECK(!c.has_value());
+            if (!c) CHECK(c.error().code == Errc::unsupported);
+        }
     }
 
     // -- a host that denies unprivileged userns emits NO unshare ---------
@@ -235,7 +222,7 @@ int main() {
         locked_down.uts_namespaces = false;
         locked_down.ipc_namespaces = false;
         locked_down.seccomp = true;  // but these are UNPRIVILEGED
-        locked_down.landlock_abi = 10;
+        locked_down.landlock_abi = kLandlockAbiFloor;
         locked_down.no_new_privs = true;
 
         auto pol = Policy<Draft>{}
@@ -415,7 +402,7 @@ int main() {
         }
     }
 
-    // -- landlock abi gating: UDP port rules (abi 10) ----------------------
+    // -- landlock UDP port rules (abi 10, below the floor) ----------------------
     //
     // A port allowlist that covers TCP only is not an allowlist: measured in
     // a real box, `NetMode::Ports` with 443 allowed still reached 1.1.1.1:53
@@ -447,13 +434,8 @@ int main() {
                 });
             return s;
         };
-        // abi 4..9 know TCP only. Asking for the UDP bits there makes
-        // create_ruleset fail, which would leave the guest UNCONFINED.
-        CHECK((net_rules(4).any & (kBindUdp | kConnectSendUdp)) == 0);
-        CHECK((net_rules(9).any & (kBindUdp | kConnectSendUdp)) == 0);
-        CHECK(!net_rules(9).ephemeral_bind);
-        // abi 10: the allowed port carries UDP too.
-        const auto ten = net_rules(10);
+        // the allowed port carries UDP too.
+        const auto ten = net_rules(kLandlockAbiFloor);
         CHECK((ten.any & kConnectSendUdp) != 0);
         // And the source-side grant, without which every send is denied --
         // sending auto-binds an ephemeral local port, so handling BIND_UDP
@@ -461,15 +443,13 @@ int main() {
         CHECK(ten.ephemeral_bind);
     }
 
-    // -- landlock abi gating: pathname unix sockets (abi 9) ----------------
+    // -- landlock pathname unix sockets (abi 9, below the floor) ----------------
     //
     // Measured on a real abi-10 host before this went in: without
     // RESOLVE_UNIX in the handled set, a landlock-confined process connects
     // to ANY pathname unix socket whatever its filesystem grants say. With
     // it, the same connect is EPERM. The host's dbus, docker and database
-    // sockets are all pathname sockets, so the bit is worth asking for --
-    // but only where the kernel knows it, because create_ruleset fails
-    // outright on a bit it does not recognise.
+    // sockets are all pathname sockets, so the bit is worth asking for.
     {
         constexpr std::uint64_t kResolveUnix = 1ull << 16;
         auto pol = Policy<Draft>{}
@@ -493,13 +473,8 @@ int main() {
                 });
             return seen;
         };
-        // abi 5 is the old ceiling: the bit must NOT appear, or the ruleset
-        // is rejected by the kernel and the guest runs unconfined.
-        CHECK((allowed_bits(5) & kResolveUnix) == 0);
-        CHECK((allowed_bits(8) & kResolveUnix) == 0);
-        // abi 9 is where the kernel learned it; a read grant carries it.
-        CHECK((allowed_bits(9) & kResolveUnix) != 0);
-        CHECK((allowed_bits(10) & kResolveUnix) != 0);
+        // a read grant carries it.
+        CHECK((allowed_bits(kLandlockAbiFloor) & kResolveUnix) != 0);
     }
 
     // -- W^X: the arg rule is partial, MDWE is the real wall ---------------
@@ -538,9 +513,9 @@ int main() {
     {
         HostCapabilities weak;
         weak.user_namespaces = true;
-        weak.seccomp = true;
+        weak.seccomp = false;  // the one wall this host lacks
         weak.no_new_privs = true;
-        weak.landlock_abi = 0;
+        weak.landlock_abi = kLandlockAbiFloor;
 
         auto pol = Policy<Draft>{}
                        .read("/usr")
@@ -603,23 +578,6 @@ int main() {
         CHECK(c.has_value());
         if (c) CHECK(c->guarantees.strength(CapId::net_isolation) == Enforcement::partial);
     }
-    {
-        // and on an abi too old for net rules, likewise partial.
-        auto old = HostCapabilities::modern_linux();
-        old.landlock_abi = 3;
-        auto pol = Policy<Draft>{}
-                       .read("/usr")
-                       .connect("api.github.com", 443)
-                       .syscall_profile(profiles::base())
-                       .seal();
-        auto c = compile(pol, old);
-        CHECK(c.has_value());
-        if (c) {
-            CHECK(c->guarantees.strength(CapId::net_isolation) == Enforcement::partial);
-            CHECK(!c->plan.has(OpCode::landlock_net_rule));
-        }
-    }
-
     // -- no claim without a corresponding op ------------------------------
     // the guarantee report is only meaningful if every `strong` is backed by a
     // mechanism actually present in the plan. this is the invariant that caught

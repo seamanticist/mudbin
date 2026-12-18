@@ -145,12 +145,12 @@ HostCapabilities gen_host(Rng& r) {
     h.seccomp = r.coin(90);
     h.seccomp_user_notif = h.seccomp && r.coin(70);
     h.no_new_privs = r.coin(95);
-    switch (r.below(5)) {
+    // mostly at the floor, sometimes below it (refused) or above it.
+    switch (r.below(4)) {
         case 0: h.landlock_abi = 0; break;
-        case 1: h.landlock_abi = 1; break;
-        case 2: h.landlock_abi = 3; break;
-        case 3: h.landlock_abi = 5; break;
-        default: h.landlock_abi = 10; break;
+        case 1: h.landlock_abi = kLandlockAbiFloor - 1; break;
+        case 2: h.landlock_abi = kLandlockAbiFloor + 1; break;
+        default: h.landlock_abi = kLandlockAbiFloor; break;
     }
     h.cgroups = r.coin(60) ? cgroup::Availability::delegated
                            : (r.coin(50) ? cgroup::Availability::unusable

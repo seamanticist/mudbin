@@ -20,6 +20,10 @@ namespace clay {
 
 // what the host can actually do. probed once at runtime on linux, but a plain
 // value so tests can describe any kernel, including ones that do not exist.
+// the oldest landlock abi compile() accepts (kernel 7.3). below it, compile()
+// refuses rather than degrades.
+inline constexpr std::uint32_t kLandlockAbiFloor = 11;
+
 struct HostCapabilities {
     bool user_namespaces{false};
     bool mount_namespaces{false};
@@ -76,7 +80,7 @@ struct HostCapabilities {
         h.cgroups = cgroup::Availability::delegated;
         h.cgroup_memory = h.cgroup_pids = true;
         h.cgroup_cpu = true;
-        h.landlock_abi = 5;
+        h.landlock_abi = kLandlockAbiFloor;
         h.no_new_privs = true;
         // deliberately FALSE in the reference host: kvm is orthogonal to
         // everything else here, most CI runners lack it, and a reference that

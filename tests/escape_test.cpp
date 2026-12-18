@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
     if (char* slash = std::strrchr(self_dir, '/')) *slash = '\0';
 
     auto host = probe_host();
-    if (host.landlock_abi == 0 || !host.seccomp) {
+    if (host.landlock_abi < kLandlockAbiFloor || !host.seccomp) {
         std::fprintf(stderr, "skip escape_test: host lacks landlock/seccomp\n");
         return 0;
     }

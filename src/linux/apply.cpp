@@ -483,10 +483,8 @@ struct LandlockRulesetAttr {
 };
 
 // how many bytes of the attr this abi actually understands.
-constexpr std::size_t ruleset_attr_size(std::uint32_t abi) {
-    if (abi >= 6) return 3 * sizeof(std::uint64_t);  // fs + net + scoped
-    if (abi >= 4) return 2 * sizeof(std::uint64_t);  // fs + net
-    return sizeof(std::uint64_t);                    // fs only
+constexpr std::size_t ruleset_attr_size() {
+    return 3 * sizeof(std::uint64_t);  // fs + net + scoped
 }
 struct LandlockPathBeneathAttr {
     std::uint64_t allowed_access;
@@ -713,10 +711,8 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
             attr.handled_access_fs = enf.handled_fs;
             attr.handled_access_net = enf.handled_net;
             attr.scoped = enf.scoped;
-            // pass exactly the prefix this abi knows. a newer kernel expects a
-            // bigger struct and an older one rejects extra fields, so the size
-            // has to track the detected abi rather than sizeof(attr).
-            std::size_t attr_size = ruleset_attr_size(enf.abi);
+            // the prefix the abi floor knows; newer kernels zero-extend it.
+            std::size_t attr_size = ruleset_attr_size();
             long fd = sys(kSysLandlockCreateRuleset, reinterpret_cast<long>(&attr),
                           static_cast<long>(attr_size), 0);
             if (fd < 0) return std::unexpected(Error{Errc::permission_denied,
@@ -1555,11 +1551,10 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 // hit went unrecorded. LANDLOCK_RESTRICT_SELF_LOG_NEW_EXEC_ON
                 // puts them in the audit log (ausearch -m LANDLOCK_ACCESS)
                 // wherever auditing is on; it costs nothing where it is off.
-                // a kernel that reports 7 but refuses the flag gets the plain
-                // call: the wall matters, the log does not.
+                // a kernel that refuses the flag gets the plain call: the wall
+                // matters, the log does not.
                 constexpr unsigned kLogNewExecOn = 1u << 1;
-                long rc = -1;
-                if (op.abi >= 7) rc = sys(kSysLandlockRestrictSelf, ll_fd, kLogNewExecOn);
+                long rc = sys(kSysLandlockRestrictSelf, ll_fd, kLogNewExecOn);
                 if (rc < 0) rc = sys(kSysLandlockRestrictSelf, ll_fd, 0);
                 if (rc < 0)
                     return die(Errc::permission_denied, "landlock_restrict_self", errno);

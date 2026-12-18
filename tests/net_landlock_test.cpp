@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
         _exit(run_attack(argv[2], static_cast<std::uint16_t>(std::atoi(argv[3])),
                          static_cast<std::uint16_t>(std::atoi(argv[4]))));
     const auto real = probe_host();
-    if (real.landlock_abi < 4) return skip("net_landlock_test", "landlock net needs abi 4");
+    if (real.landlock_abi < kLandlockAbiFloor) return skip("net_landlock_test", "landlock abi below floor");
     char self[4096]{};
     if (::readlink("/proc/self/exe", self, sizeof self - 1) <= 0)
         return skip("net_landlock_test", "no /proc/self/exe");
@@ -158,8 +158,7 @@ int main(int argc, char** argv) {
         if (c) {
             const std::string m = c->guarantees.mechanism(CapId::net_isolation);
             CHECK(m.find("proxy port only") != std::string::npos);
-            CHECK(c->guarantees.strength(CapId::net_isolation)
-                  == (real.landlock_abi >= 10 ? Enforcement::strong : Enforcement::partial));
+            CHECK(c->guarantees.strength(CapId::net_isolation) == Enforcement::strong);
         }
         auto o = offline(no_netns(real));
         CHECK(o.has_value());
@@ -167,8 +166,8 @@ int main(int argc, char** argv) {
             const std::string m = o->guarantees.mechanism(CapId::net_isolation);
             CHECK(m.find("no tcp") != std::string::npos);
         }
-        // landlock too old for net: the proxy fallback must REFUSE, never
-        // quietly share the host network.
+        // below the abi floor compile refuses, so the proxy fallback never
+        // quietly shares the host network.
         auto old = no_netns(real);
         old.landlock_abi = 3;
         CHECK(!proxied(old).has_value());
@@ -183,8 +182,7 @@ int main(int argc, char** argv) {
         if (c) {
             CHECK(attack(*c, self, "tcp_proxy", proxy_port, other_port) == 42);
             CHECK(attack(*c, self, "tcp_other", proxy_port, other_port) == 1);
-            if (real.landlock_abi >= 10)
-                CHECK(attack(*c, self, "udp", proxy_port, other_port) == 1);
+            CHECK(attack(*c, self, "udp", proxy_port, other_port) == 1);
             CHECK(attack(*c, self, "ping", proxy_port, other_port) == 1);
         }
         auto o = offline(real);
@@ -192,8 +190,7 @@ int main(int argc, char** argv) {
         if (o) {
             CHECK(attack(*o, self, "tcp_other", proxy_port, other_port) == 1);
             CHECK(attack(*o, self, "tcp_proxy", proxy_port, other_port) == 1);
-            if (real.landlock_abi >= 10)
-                CHECK(attack(*o, self, "udp", proxy_port, other_port) == 1);
+            CHECK(attack(*o, self, "udp", proxy_port, other_port) == 1);
             CHECK(attack(*o, self, "ping", proxy_port, other_port) == 1);
         }
     }

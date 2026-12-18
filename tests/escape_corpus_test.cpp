@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
     if (char* s = std::strrchr(dir, '/')) *s = '\0';
 
     auto host = probe_host();
-    if (host.landlock_abi == 0 || !host.seccomp || !host.user_namespaces) {
+    if (host.landlock_abi < kLandlockAbiFloor || !host.seccomp || !host.user_namespaces) {
         std::fprintf(stderr, "skip escape_corpus_test: host lacks landlock/seccomp/userns\n");
         return 0;
     }
@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
     // all-or-nothing, so it stops being available the moment the guest needs
     // real network -- which is exactly when a sandbox is most interesting.
     //
-    // landlock scoping (abi 6+) is what covers that gap: it closes abstract
+    // landlock scoping is what covers that gap: it closes abstract
     // sockets and cross-boundary signals INDEPENDENTLY of the network namespace.
     // so the real test is the same attack under a policy that grants network.
     //
@@ -211,7 +211,7 @@ int main(int argc, char** argv) {
     // and refuses if they differ. an unbound name has no peer to compare, so it
     // fails identically with and without scoping and proves nothing. so bind one
     // here, outside the sandbox, and hand the guest its name.
-    if (host.landlock_abi >= 6) {
+    {
         static constexpr char kProbeName[] = "claybin-scope-probe";
 
         int lfd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -278,8 +278,6 @@ int main(int argc, char** argv) {
             ::close(lfd);
             std::fprintf(stderr, "\n");
         }
-    } else {
-        std::fprintf(stderr, "  scoping: skipped, landlock abi %u < 6\n\n", host.landlock_abi);
     }
 
     // ── the netns boundary ─────────────────────────────────────────────

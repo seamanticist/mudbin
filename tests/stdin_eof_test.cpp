@@ -32,7 +32,7 @@ using namespace clay::test;
 int main() {
 #if defined(__linux__)
     const auto host = probe_host();
-    if (!host.seccomp && host.landlock_abi == 0) return skip("stdin_eof_test");
+    if (host.landlock_abi < kLandlockAbiFloor) return skip("stdin_eof_test");
 
     auto d = Policy<Draft>{};
     d = std::move(d).ro_bind("/usr", "/usr");
