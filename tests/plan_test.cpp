@@ -272,6 +272,34 @@ int main() {
         CHECK(checked);
     }
 
+    // -- procfs view: hidepid=ptraceable only when asked ------------------
+    {
+        auto proc_data = [&](ProcView view) -> std::string {
+            auto pol = Policy<Draft>{}
+                           .read("/usr")
+                           .proc_fs("/proc", view)
+                           .syscall_profile(profiles::base())
+                           .seal();
+            auto c = compile(pol, HostCapabilities::modern_linux());
+            CHECK(c.has_value());
+            std::string seen = "<no proc mount>";
+            if (c)
+                c->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                    if (code != OpCode::mount) return true;
+                    MountOp op{};
+                    Plan::decode(payload, op);
+                    const char* fs = c->plan.cstr(op.fstype);
+                    if (!fs || std::string_view{fs} != "proc") return true;
+                    const char* dat = op.data.len ? c->plan.cstr(op.data) : "";
+                    seen = dat ? dat : "";
+                    return false;
+                });
+            return seen;
+        };
+        CHECK(proc_data(ProcView::all).empty());
+        CHECK(proc_data(ProcView::ptraceable) == "hidepid=ptraceable");
+    }
+
     // -- audit fixes: shm cap, no core dumps, oom score, cgroup ns ---------
     {
         auto pol = Policy<Draft>{}

@@ -122,6 +122,6 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-## license
+## credits and license
 
 MIT

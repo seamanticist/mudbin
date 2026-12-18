@@ -168,6 +168,7 @@ void usage() {
                  "  --ro-bind-try SRC DST  like --ro-bind, skip if SRC is missing\n"
                  "  --bind-try SRC DST     like --bind, skip if SRC is missing\n"
                  "  --proc DST             mount a new procfs at DST\n"
+                 "  --proc-ptraceable DST  procfs listing only ptrace-readable pids (mudbin)\n"
                  "  --dev DST              mount a minimal /dev at DST\n"
                  "  --tmpfs DST            mount a tmpfs at DST\n"
                  "  --overlay-src SRC      add a lower layer for the next overlay\n"
@@ -355,6 +356,10 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--proc") == 0) {
             if (!need(1, a)) return 1;
             policy = std::move(policy).proc_fs(eargv[i + 1]);
+            i += 1;
+        } else if (std::strcmp(a, "--proc-ptraceable") == 0) {
+            if (!need(1, a)) return 1;
+            policy = std::move(policy).proc_fs(eargv[i + 1], ProcView::ptraceable);
             i += 1;
         } else if (std::strcmp(a, "--dev") == 0) {
             if (!need(1, a)) return 1;

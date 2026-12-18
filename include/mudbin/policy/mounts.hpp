@@ -40,6 +40,11 @@ inline bool host_symlink_matches(const std::string& link, const std::string& tar
     return std::string_view{buf, static_cast<std::size_t>(n)} == target;
 }
 
+// which pids a procfs mount lists. `ptraceable` is hidepid=ptraceable: a reader
+// sees only the processes it may ptrace, so under landlock a guest sees its own
+// subtree and nothing above it, without a pid namespace of its own.
+enum class ProcView : std::uint8_t { all, ptraceable };
+
 enum class MountKind : std::uint8_t {
     bind,      // bind a host path in, read-write
     bind_ro,   // bind a host path in, read-only
@@ -196,6 +201,8 @@ struct Mount {
     // never closed by us -- the caller owns it. -1 when unused.
     int content_fd{-1};
 
+    ProcView proc_view{ProcView::all};  // proc only
+
     friend bool operator==(const Mount&, const Mount&) = default;
 };
 
@@ -234,8 +241,12 @@ class MountPlan {
         mounts_.push_back({MountKind::tmpfs, {}, std::move(dst), size, perms, false, {}, {}});
         return *this;
     }
-    MountPlan& proc(std::string dst = "/proc") {
-        mounts_.push_back({MountKind::proc, {}, std::move(dst), 0, 0, false, {}, {}});
+    MountPlan& proc(std::string dst = "/proc", ProcView view = ProcView::all) {
+        Mount m{};
+        m.kind = MountKind::proc;
+        m.dest = std::move(dst);
+        m.proc_view = view;
+        mounts_.push_back(std::move(m));
         return *this;
     }
     MountPlan& dev(std::string dst = "/dev") {

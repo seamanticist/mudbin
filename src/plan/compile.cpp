@@ -535,8 +535,11 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                     // so mounting procfs here fails with EPERM. spawn() does a
                     // second fork after apply() for exactly this reason.
                     b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
+                    const Ref proc_opts = m.proc_view == ProcView::ptraceable
+                                              ? b.intern("hidepid=ptraceable")
+                                              : Ref{};
                     b.op(OpCode::mount, MountOp{b.intern("proc"), b.intern(dst),
-                                                b.intern("proc"), Ref{},
+                                                b.intern("proc"), proc_opts,
                                                 kMsNosuid | kMsNodev | kMsNoexec});
 
                     // MASK THE LEAKY ENTRIES.

@@ -69,7 +69,8 @@ Policy<Sealed> gen_policy(Rng& r) {
                 default: d = std::move(d).mkdir(p); break;
             }
         }
-        if (r.coin(40)) d = std::move(d).proc_fs("/proc");
+        if (r.coin(40))
+            d = std::move(d).proc_fs("/proc", r.coin(50) ? ProcView::ptraceable : ProcView::all);
         if (r.coin(40)) d = std::move(d).dev_fs("/dev");
     }
 

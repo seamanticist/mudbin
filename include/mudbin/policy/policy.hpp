@@ -358,8 +358,8 @@ class Policy<Draft> {
         data_.mounts.tmpfs(std::move(dst), size.is_unlimited() ? 0 : size.value(), perms);
         return std::move(*this);
     }
-    Policy&& proc_fs(std::string dst = "/proc") && {
-        data_.mounts.proc(std::move(dst));
+    Policy&& proc_fs(std::string dst = "/proc", ProcView view = ProcView::all) && {
+        data_.mounts.proc(std::move(dst), view);
         return std::move(*this);
     }
     Policy&& dev_fs(std::string dst = "/dev") && {
