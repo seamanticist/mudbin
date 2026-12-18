@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <string_view>
 
-namespace clay::test {
+namespace mud::test {
 
 inline int g_failures = 0;
 inline int g_checks = 0;
@@ -38,7 +38,7 @@ inline int finish(const char* name) {
 //
 // the check is deliberately the same one the library uses -- probe_host() now
 // actually attempts a uid_map write rather than reading sysctls -- so a test
-// skips exactly when claybin would have degraded, and never when it would have
+// skips exactly when mudbin would have degraded, and never when it would have
 // worked.
 //
 // callers use it as:
@@ -65,7 +65,7 @@ class Rng {
     std::uint64_t s_;
 };
 
-}  // namespace clay::test
+}  // namespace mud::test
 
-#define CHECK(expr) ::clay::test::report((expr), #expr, __FILE__, __LINE__)
-#define CHECK_EQ(a, b) ::clay::test::report((a) == (b), #a " == " #b, __FILE__, __LINE__)
+#define CHECK(expr) ::mud::test::report((expr), #expr, __FILE__, __LINE__)
+#define CHECK_EQ(a, b) ::mud::test::report((a) == (b), #a " == " #b, __FILE__, __LINE__)

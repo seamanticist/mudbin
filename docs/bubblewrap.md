@@ -1,13 +1,13 @@
 # replacing bubblewrap
 
-claybin is meant to be a drop-in replacement for `bwrap`. the same command line
+mudbin is meant to be a drop-in replacement for `bwrap`. the same command line
 produces the same sandbox, and then adds walls bubblewrap does not have.
 
 ```sh
 # identical output, identical tree
 bwrap        --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib \
              --proc /proc --dev /dev --tmpfs /tmp --chdir / -- /usr/bin/ls /
-claybin-run  --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib \
+mudbin-run  --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib \
              --proc /proc --dev /dev --tmpfs /tmp --chdir / -- /usr/bin/ls /
 ```
 
@@ -18,9 +18,9 @@ binds, `pivot_root` into it, old root detached. what is not mounted does not
 exist inside the sandbox. flag names and argument order match, so an existing
 invocation needs no edits.
 
-## what claybin adds
+## what mudbin adds
 
-| | bubblewrap | claybin |
+| | bubblewrap | mudbin |
 |---|---|---|
 | filesystem | mount namespace only | mount namespace **+ landlock** |
 | syscall filter | only if you supply compiled BPF via `--seccomp` | on by default, from a named profile |
@@ -29,11 +29,11 @@ invocation needs no edits.
 | what you got | no report | `--audit` prints per-capability enforcement |
 
 the filesystem row is the substantive one. in bubblewrap a read-write bind is
-fully writable, and the only way to narrow it is to not mount it. claybin emits
+fully writable, and the only way to narrow it is to not mount it. mudbin emits
 a landlock rule for every bind, so:
 
 ```sh
-claybin-run --bind /workspace /workspace --deny /workspace/.git -- ./build.sh
+mudbin-run --bind /workspace /workspace --deny /workspace/.git -- ./build.sh
 ```
 
 `.git` is mounted (it is inside the bind) but landlock refuses access to it.
@@ -47,7 +47,7 @@ and an escape needs to beat both.
 
 ## conformance status
 
-`tests/conformance.sh` runs the same invocation under `bwrap` and `claybin-run`
+`tests/conformance.sh` runs the same invocation under `bwrap` and `mudbin-run`
 and requires identical guest-observable behaviour: same stdout, same exit code.
 it is wired into ctest and skips itself when bwrap is not installed.
 
@@ -76,7 +76,7 @@ two details cost real time and are worth writing down:
   and the mount fails with a bare `EPERM`.
 - **layer paths need escaping.** the layers are a `:`-separated list inside a
   comma-separated option string, so a path containing `:` or `,` silently
-  becomes two layers. claybin escapes both.
+  becomes two layers. mudbin escapes both.
 
 the API differs from bwrap's here, deliberately. bwrap spells an overlay as
 accumulated state — `--overlay-src A --overlay-src B --overlay UP WORK DST` —
@@ -87,7 +87,7 @@ bwrap's spelling and buffers the sources before calling the builder.
 
 ## what reading the bubblewrap source fixed
 
-these were real bugs in claybin, found by reading `bubblewrap.c` and
+these were real bugs in mudbin, found by reading `bubblewrap.c` and
 `bind-mount.c` rather than by testing. worth recording because each one is a
 silent hole rather than a crash:
 
@@ -97,9 +97,9 @@ part right.
 
 **2. but the remount only affects the top mount.** submounts keep their own
 flags. so `--ro-bind /home /home` on a machine where `/home/x` is its own mount
-left `/home/x` **writable**. claybin now parses `/proc/self/mountinfo` and
+left `/home/x` **writable**. mudbin now parses `/proc/self/mountinfo` and
 remounts every mount under the target. verified against bwrap with a real
-submount: both refuse the write, and before the fix claybin allowed it.
+submount: both refuse the write, and before the fix mudbin allowed it.
 
 **3. remount flags must be OR'd onto the existing ones.** remounting with only
 our flags *drops* whatever was already there, so a mount that was `noexec`
@@ -144,27 +144,27 @@ and fails in practice.
 59 explicitly and the 8 `--unshare-*` variants by prefix (an unknown flag still
 errors, so the prefix match does not swallow typos). conformance is **51/51**.
 
-what differs is behaviour in a handful of places, and all of them are claybin
+what differs is behaviour in a handful of places, and all of them are mudbin
 being stricter on purpose. every one *refuses* rather than silently doing
 something else, because a sandbox that quietly gives you less than you asked for
 is worse than one that fails:
 
-| flag | claybin | why |
+| flag | mudbin | why |
 |---|---|---|
 | `--not-a-security-boundary` | refused | a sandbox that continues after a wall fails is not a sandbox |
 | `--cap-add CAP_SYS_ADMIN` (and other escapes) | refused | `CAP_SYS_ADMIN` inside a sandbox means there is no sandbox |
 | `--cap-add ALL` | refused | same, wholesale |
-| `--seccomp FD` / `--add-seccomp-fd` | refused | claybin compiles its own filter; accepting the flag while running a *different* filter than the caller supplied is the worst available outcome. use `--profile`. |
-| `--userns` / `--userns2` / `--pidns` | refused | joining a namespace claybin did not build makes the guarantee report a guess |
-| `--userns-block-fd` | refused | claybin's guest is already running when `--info-fd` is written, so it cannot pause where bwrap does. it used to be accepted and ignored, letting the guest run before the caller's setup. use `--block-fd` |
+| `--seccomp FD` / `--add-seccomp-fd` | refused | mudbin compiles its own filter; accepting the flag while running a *different* filter than the caller supplied is the worst available outcome. use `--profile`. |
+| `--userns` / `--userns2` / `--pidns` | refused | joining a namespace mudbin did not build makes the guarantee report a guess |
+| `--userns-block-fd` | refused | mudbin's guest is already running when `--info-fd` is written, so it cannot pause where bwrap does. it used to be accepted and ignored, letting the guest run before the caller's setup. use `--block-fd` |
 | `--chmod` | refused | see below: it used to chmod the **host** |
-| `--lock-file` | refused | bwrap opens DEST inside the sandbox without creating it; claybin opened the **host** path with `O_CREAT` and locked a file the guest never saw. returns with an in-tree plan op |
+| `--lock-file` | refused | bwrap opens DEST inside the sandbox without creating it; mudbin opened the **host** path with `O_CREAT` and locked a file the guest never saw. returns with an in-tree plan op |
 | `--disable-userns` / `--assert-userns-disabled` | needs a syscall filter | every profile already blocks new user namespaces; the flag now fails on a host that cannot install the filter, instead of being ignored |
 | unknown `--profile` / `--require` value | refused | they used to fall back to `compiler` and `advisory`, so a typo widened the filter or switched the check off |
 
 the `--userns` refusal is the interesting one. the others are about privilege;
 that one is about honesty. the whole value of `Compiled::guarantees` is that it
-describes walls claybin actually installed — if it inherits a namespace someone
+describes walls mudbin actually installed — if it inherits a namespace someone
 else made, it has no idea what that namespace enforces, and every line of the
 report becomes speculation.
 
@@ -174,21 +174,21 @@ refused because the old behaviour was wrong:
 - `--exec-label` / `--file-label` are parsed and stored, but SELinux transitions
   are not applied. the report does not claim them.
 - `--chmod` is **refused** for now. bubblewrap applies it inside the new root
-  (`get_newroot_path(dest)`), after the binds. claybin used to apply it to the
+  (`get_newroot_path(dest)`), after the binds. mudbin used to apply it to the
   same path on the **host** before the sandbox existed, so an ordinary
   `--bind "$APP" /app --chmod 0755 /app/bin` changed the host's `/app/bin`.
   it comes back once the plan has an in-tree chmod op.
 
-and one place claybin is genuinely better: `--mqueue` works. bubblewrap mounts it
+and one place mudbin is genuinely better: `--mqueue` works. bubblewrap mounts it
 before building `/dev` and fails with `EPERM` on an unprivileged user namespace;
-claybin mounts it inside its own `/dev` tmpfs, where it is permitted, so the guest
+mudbin mounts it inside its own `/dev` tmpfs, where it is permitted, so the guest
 gets a real message-queue filesystem. conformance asserts `stat -f` reports
 `mqueue` rather than just matching bwrap's failure.
 
 ## the setuid question
 
 bubblewrap can be installed setuid root, for kernels where unprivileged user
-namespaces are disabled. claybin will not do this. a setuid binary is a much
+namespaces are disabled. mudbin will not do this. a setuid binary is a much
 larger attack surface than the thing it protects, and the distributions that
 needed it have mostly enabled unprivileged userns since.
 
@@ -208,10 +208,10 @@ bwrap \
   -- /app/bin/thing
 ```
 
-becomes the same thing with `claybin-run`, plus two additions worth making:
+becomes the same thing with `mudbin-run`, plus two additions worth making:
 
 ```sh
-claybin-run \
+mudbin-run \
   --unshare-all --share-net \
   --ro-bind /usr /usr \
   --ro-bind /etc/resolv.conf /etc/resolv.conf \

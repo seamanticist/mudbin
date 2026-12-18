@@ -1,12 +1,12 @@
-# claybin and jaal
+# mudbin and jaal
 
 ## the mistake this document fixes
 
-the first draft of claybin called itself a "portable capability runtime" and
+the first draft of mudbin called itself a "portable capability runtime" and
 listed this as future work: process lifecycle, timeouts, pidfd readiness,
 stdout/stderr pumping, seccomp notify brokering, an audit event stream.
 
-that is an event loop. building it inside claybin would mean writing a second,
+that is an event loop. building it inside mudbin would mean writing a second,
 worse, less-tested version of jaal's kernel and hiding it under a security
 library, where its bugs would be much harder to see.
 
@@ -16,12 +16,12 @@ bounded shutdown, faults contained, seeded replay.
 
 so the split is:
 
-    claybin   an authority COMPILER.  pure functions, no loop, no threads.
+    mudbin   an authority COMPILER.  pure functions, no loop, no threads.
               policy -> IR -> bpf program / landlock ruleset / cgroup writes.
 
     jaal      the LOOP.  the supervisor is an ordinary jaal program.
 
-## what "no loop" buys claybin
+## what "no loop" buys mudbin
 
 everything built so far is already loop-free, and that is not an accident. the
 lattice, the typestate and the BPF emitter take values and return values, so:
@@ -43,25 +43,25 @@ passed) and a pure decision function. sketch:
 ```cpp
 struct Supervisor {
     struct Model {
-        clay::Plan plan;                 // compiled once, reused per spawn
+        mud::Plan plan;                 // compiled once, reused per spawn
         std::vector<Running> children;
     };
 
-    struct Spawned      { clay::Pid pid; };
-    struct ChildExited  { clay::Pid pid; int status; };
-    struct Broker       { clay::NotifyRequest req; };   // SECCOMP_RET_USER_NOTIF
-    struct Deadline     { clay::Pid pid; };
+    struct Spawned      { mud::Pid pid; };
+    struct ChildExited  { mud::Pid pid; int status; };
+    struct Broker       { mud::NotifyRequest req; };   // SECCOMP_RET_USER_NOTIF
+    struct Deadline     { mud::Pid pid; };
     using Msg = std::variant<Spawned, ChildExited, Broker, Deadline>;
 
     // one reducer per case, pure, no waiting anywhere in here
     static Cmd update(Model& m, Broker b) {
-        auto verdict = clay::broker::decide(m.plan, b.req);   // pure: policy lookup
+        auto verdict = mud::broker::decide(m.plan, b.req);   // pure: policy lookup
         return Cmd::answer_notify(b.req.id, verdict);
     }
 };
 ```
 
-`clay::broker::decide` is the interesting one. deciding whether a brokered
+`mud::broker::decide` is the interesting one. deciding whether a brokered
 `connect()` is allowed is a lookup in the compiled policy — pure, testable
 without a kernel, and property-checkable against the lattice. the *waiting* on
 the notify fd is a jaal source. the two never mix.
@@ -71,11 +71,11 @@ the notify fd is a jaal source. the two never mix.
 ### 1. `fx::spawn` — an effect
 
 spawning is a command: data in, a Msg back later. the child's stdout/stderr are
-ordinary fds the host watches, so claybin never touches an event loop.
+ordinary fds the host watches, so mudbin never touches an event loop.
 
 ```cpp
-struct Spawn { const clay::Plan* plan; clay::Command cmd; };
-using spawn = jaal::pure_fx<Spawn, "clay.spawn">;
+struct Spawn { const mud::Plan* plan; mud::Command cmd; };
+using spawn = jaal::pure_fx<Spawn, "mud.spawn">;
 ```
 
 ### 2. pidfd — a source
@@ -89,7 +89,7 @@ vs. pid reuse) is a race jaal has already been made to handle.
 ### 3. the notify fd — a router
 
 `SECCOMP_RET_USER_NOTIF` hands you an fd that becomes readable when the guest
-makes a brokered syscall. that is a `router<NotifyEvent, "clay.notify">`, and
+makes a brokered syscall. that is a `router<NotifyEvent, "mud.notify">`, and
 jaal's "route one event, re-subscribe, then route the next" rule matters here:
 a policy change caused by one brokered syscall must be in effect for the next
 one. that is the same bug class as maya's `^T m o` key-sequence bug, already
@@ -112,13 +112,13 @@ different questions that hand-written integration tests usually conflate.
 
 ## layering
 
-claybin does not depend on jaal, and must not: the compiler is useful to anyone,
+mudbin does not depend on jaal, and must not: the compiler is useful to anyone,
 including a caller with their own loop, and the dependency would drag a thread
 pool into a security library. the glue is a third thing.
 
-    claybin          no jaal, no loop, no threads
-    jaal             no claybin
-    claybin-jaal     ~200 lines: effect descriptors + two sources
+    mudbin          no jaal, no loop, no threads
+    jaal             no mudbin
+    mudbin-jaal     ~200 lines: effect descriptors + two sources
 
-that also keeps claybin honest. if a feature cannot be expressed without
+that also keeps mudbin honest. if a feature cannot be expressed without
 reaching for a loop, it belongs in the glue, not in the compiler.

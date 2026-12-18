@@ -1,22 +1,22 @@
 #!/bin/sh
-# differential conformance: run the same invocation under bwrap and claybin-run
+# differential conformance: run the same invocation under bwrap and mudbin-run
 # and require identical observable behaviour.
 #
 # this is the only honest way to claim "drop-in replacement". a flag-by-flag
 # checklist proves nothing about semantics; running both and diffing does.
 #
-# usage: tests/conformance.sh [path-to-claybin-run]
+# usage: tests/conformance.sh [path-to-mudbin-run]
 
 set -u
-CLAY="${1:-./build/claybin-run}"
+MUD="${1:-./build/mudbin-run}"
 BWRAP="$(command -v bwrap || true)"
 
 if [ -z "$BWRAP" ]; then
     echo "skip: bwrap not installed, nothing to compare against"
     exit 0
 fi
-if [ ! -x "$CLAY" ]; then
-    echo "FAIL: $CLAY not found or not executable"
+if [ ! -x "$MUD" ]; then
+    echo "FAIL: $MUD not found or not executable"
     exit 1
 fi
 
@@ -33,8 +33,8 @@ BASE="--ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --sy
 # this preflight exists because of the first CI run. GitHub's runners are
 # already inside a container: unshare(CLONE_NEWUSER) succeeds but writing
 # uid_map is EACCES, so every case failed -- including the check_stricter ones,
-# which expect bwrap to SUCCEED and claybin to refuse. seven red checks, none of
-# them about claybin.
+# which expect bwrap to SUCCEED and mudbin to refuse. seven red checks, none of
+# them about mudbin.
 #
 # a suite that goes red for environmental reasons trains people to ignore the
 # colour, which is worse than having no suite. so: if bwrap itself cannot run a
@@ -66,7 +66,7 @@ SKIP=0
 check() {
     desc="$1"; shift
     b_out=$($BWRAP "$@" 2>/dev/null); b_rc=$?
-    c_out=$($CLAY  "$@" 2>/dev/null); c_rc=$?
+    c_out=$($MUD  "$@" 2>/dev/null); c_rc=$?
 
     if [ "$b_out" = "$c_out" ] && [ "$b_rc" = "$c_rc" ]; then
         PASS=$((PASS+1))
@@ -75,7 +75,7 @@ check() {
         FAIL=$((FAIL+1))
         printf '  FAIL  %s\n' "$desc"
         printf '          bwrap  rc=%s out=[%s]\n' "$b_rc" "$(echo "$b_out" | tr '\n' '|')"
-        printf '          clay   rc=%s out=[%s]\n' "$c_rc" "$(echo "$c_out" | tr '\n' '|')"
+        printf '          mud   rc=%s out=[%s]\n' "$c_rc" "$(echo "$c_out" | tr '\n' '|')"
     fi
 }
 
@@ -85,7 +85,7 @@ check() {
 check_fd() {
     desc="$1"; fdfile="$2"; shift 2
     b_out=$($BWRAP "$@" 9<"$fdfile" 2>/dev/null); b_rc=$?
-    c_out=$($CLAY  "$@" 9<"$fdfile" 2>/dev/null); c_rc=$?
+    c_out=$($MUD  "$@" 9<"$fdfile" 2>/dev/null); c_rc=$?
 
     if [ "$b_out" = "$c_out" ] && [ "$b_rc" = "$c_rc" ]; then
         PASS=$((PASS+1))
@@ -94,29 +94,29 @@ check_fd() {
         FAIL=$((FAIL+1))
         printf '  FAIL  %s\n' "$desc"
         printf '          bwrap  rc=%s out=[%s]\n' "$b_rc" "$(echo "$b_out" | tr '\n' '|')"
-        printf '          clay   rc=%s out=[%s]\n' "$c_rc" "$(echo "$c_out" | tr '\n' '|')"
+        printf '          mud   rc=%s out=[%s]\n' "$c_rc" "$(echo "$c_out" | tr '\n' '|')"
     fi
 }
 
-# a case claybin is expected to REFUSE where bwrap allows it. claybin is
+# a case mudbin is expected to REFUSE where bwrap allows it. mudbin is
 # deliberately stricter in a few places, and pretending otherwise would be the
 # same dishonesty the library exists to avoid -- so those are asserted, not
 # smoothed over.
 check_stricter() {
     desc="$1"; shift
     $BWRAP "$@" >/dev/null 2>&1; b_rc=$?
-    $CLAY  "$@" >/dev/null 2>&1; c_rc=$?
+    $MUD  "$@" >/dev/null 2>&1; c_rc=$?
     if [ "$b_rc" -eq 0 ] && [ "$c_rc" -ne 0 ]; then
         PASS=$((PASS+1))
-        printf '  ok    %s (claybin refuses, by design)\n' "$desc"
+        printf '  ok    %s (mudbin refuses, by design)\n' "$desc"
     elif [ "$b_rc" -ne 0 ] && [ "$c_rc" -ne 0 ]; then
         # BOTH refused, so there is nothing to compare.
         #
-        # These cases assert "bwrap allows this, claybin deliberately does
+        # These cases assert "bwrap allows this, mudbin deliberately does
         # not" -- which is only meaningful when bwrap allows it. An older
         # bwrap that does not know the flag, or a host where it cannot build
         # the sandbox at all, exits non-zero for its own reasons, and scoring
-        # that as a product failure is a harness bug: claybin behaved exactly
+        # that as a product failure is a harness bug: mudbin behaved exactly
         # as designed and got marked down for the comparison being
         # unavailable. (GitHub's runner ships a bwrap that rejects
         # --not-a-security-boundary, which is why this was red on every push.)
@@ -124,12 +124,12 @@ check_stricter() {
         printf '  skip  %s (bwrap also refuses here; nothing to compare)\n' "$desc"
     else
         FAIL=$((FAIL+1))
-        printf '  FAIL  %s: expected bwrap=0 clay!=0, got bwrap=%s clay=%s\n' \
+        printf '  FAIL  %s: expected bwrap=0 mud!=0, got bwrap=%s mud=%s\n' \
                "$desc" "$b_rc" "$c_rc"
     fi
 }
 
-echo "conformance: $CLAY vs $BWRAP"
+echo "conformance: $MUD vs $BWRAP"
 echo
 
 # ---- the tree ----------------------------------------------------------------
@@ -168,7 +168,7 @@ check "chdir takes effect" \
 
 # ---- env --------------------------------------------------------------------
 check "setenv" \
-    $BASE --setenv CLAY_TEST value1 --chdir / -- /bin/sh -c 'echo $CLAY_TEST'
+    $BASE --setenv MUD_TEST value1 --chdir / -- /bin/sh -c 'echo $MUD_TEST'
 check "clearenv drops the environment" \
     $BASE --clearenv --chdir / -- /bin/sh -c 'echo "[$HOME]"'
 
@@ -214,7 +214,7 @@ check "as-pid-1 keeps the guest at pid 1" \
 # distro-patched capability: Ubuntu carries it, GitHub's runner kernel does
 # not, and a plain upstream kernel below 5.11 never had it.
 #
-# Without the gate these four read as FAILURES on any such host -- claybin and
+# Without the gate these four read as FAILURES on any such host -- mudbin and
 # bwrap both correctly decline to mount, the outputs match, and the test still
 # scores it a loss. That is a harness bug reported as a product bug, and it is
 # the worst kind: it trains everyone to ignore a red conformance run, which is
@@ -230,15 +230,15 @@ echo "from-lower" > "$OVL_LOWER/a.txt"
 echo "from-lower2" > "$OVL_LOWER2/b.txt"
 
 # Can BWRAP overlay here? That is the gate, and it is deliberately not
-# claybin's capability.
+# mudbin's capability.
 #
 # `check` is a DIFFERENTIAL: it runs both and compares. So the question is not
 # "can this host overlay" but "can both sides be asked" -- and bwrap is the one
 # that cannot, on two separate counts. GitHub's runner ships a bwrap old enough
 # to lack --overlay-src entirely, and its kernel may refuse an unprivileged
-# overlay mount anyway. claybin does the overlay correctly on exactly those
-# hosts (CI shows `clay rc=0 out=[from-lower]` against `bwrap rc=1 out=[]`),
-# which the harness then scored as a claybin failure — marking it down for
+# overlay mount anyway. mudbin does the overlay correctly on exactly those
+# hosts (CI shows `mud rc=0 out=[from-lower]` against `bwrap rc=1 out=[]`),
+# which the harness then scored as a mudbin failure — marking it down for
 # being MORE capable than its reference.
 #
 # Probed rather than version-sniffed: --overlay-src may exist and still fail on
@@ -279,11 +279,11 @@ fi
 # The tmp-overlay's whole point: the host must be untouched afterwards.
 #
 # OUTSIDE the gate, deliberately. This one is not a differential -- it runs
-# claybin alone and then looks at the host filesystem -- so bwrap's
+# mudbin alone and then looks at the host filesystem -- so bwrap's
 # capabilities are irrelevant to it. Leaving it inside would have dropped the
 # single most security-relevant overlay assertion on exactly the hosts where
 # the rest already cannot run.
-$CLAY $BASE --overlay-src "$OVL_LOWER" --tmp-overlay /data --chdir / \
+$MUD $BASE --overlay-src "$OVL_LOWER" --tmp-overlay /data --chdir / \
     -- /bin/sh -c 'echo leaked > /data/leaked.txt' >/dev/null 2>&1
 if [ -e "$OVL_LOWER/leaked.txt" ]; then
     FAIL=$((FAIL+1))
@@ -329,16 +329,16 @@ check_fd "bind-fd contents are real" /usr/share \
 
 # --bind-data must leave NO other path to the content. the backing file is
 # unlinked after the bind, so /tmp inside the sandbox must not contain it.
-$CLAY $BASE --bind-data 9 /d.txt --tmpfs /scratch --chdir / \
-    -- /bin/sh -c 'ls /tmp 2>/dev/null | grep -c bindfile' 9<"$FD_DATA" >/tmp/clay_bd.out 2>&1
-if grep -q '^0$' /tmp/clay_bd.out 2>/dev/null || [ ! -s /tmp/clay_bd.out ]; then
+$MUD $BASE --bind-data 9 /d.txt --tmpfs /scratch --chdir / \
+    -- /bin/sh -c 'ls /tmp 2>/dev/null | grep -c bindfile' 9<"$FD_DATA" >/tmp/mud_bd.out 2>&1
+if grep -q '^0$' /tmp/mud_bd.out 2>/dev/null || [ ! -s /tmp/mud_bd.out ]; then
     PASS=$((PASS+1))
     printf '  ok    bind-data backing file is unlinked\n'
 else
     FAIL=$((FAIL+1))
     printf '  FAIL  bind-data left its backing file reachable\n'
 fi
-rm -f /tmp/clay_bd.out "$FD_DATA"
+rm -f /tmp/mud_bd.out "$FD_DATA"
 
 # ---- identity, capabilities, status ------------------------------------------
 check "uid 0 inside the namespace" \
@@ -349,11 +349,11 @@ check "cap-add NET_BIND_SERVICE" \
     $BASE --cap-add CAP_NET_BIND_SERVICE --chdir / -- /usr/bin/true
 check "as-pid-1" \
     $BASE --unshare-pid --as-pid-1 --proc /proc --chdir / -- /usr/bin/true
-# mqueue is one place claybin is genuinely BETTER, so it cannot be a `check`.
+# mqueue is one place mudbin is genuinely BETTER, so it cannot be a `check`.
 # bwrap mounts it before building /dev and fails with EPERM on an unprivileged
-# userns; claybin mounts it inside its own /dev tmpfs, where it is permitted, and
+# userns; mudbin mounts it inside its own /dev tmpfs, where it is permitted, and
 # the guest gets a real message-queue filesystem. asserted directly.
-mq=$($CLAY $BASE --dev /dev --mqueue /dev/mqueue --chdir / \
+mq=$($MUD $BASE --dev /dev --mqueue /dev/mqueue --chdir / \
      -- /usr/bin/stat -f -c '%T' /dev/mqueue 2>/dev/null)
 if [ "$mq" = "mqueue" ]; then
     PASS=$((PASS+1))
@@ -380,7 +380,7 @@ check_fd "args from fd keeps empty strings" "$ARGS_BIN" \
 rm -f "$ARGS_BIN"
 
 # "--args" AFTER the command belongs to the guest. it used to be expanded by
-# claybin -- fd 9 read and closed in claybin's process, its contents spliced
+# mudbin -- fd 9 read and closed in mudbin's process, its contents spliced
 # into the guest's argv.
 ARGS_BIN=$(mktemp)
 printf '%s\0' "--should-not-appear" > "$ARGS_BIN"
@@ -400,7 +400,7 @@ check "--size then --perms then --tmpfs" \
     $BASE --size 1048576 --perms 0750 --tmpfs /t --chdir / -- /usr/bin/stat -c %a /t
 
 # malformed numbers and modifiers that consume nothing are errors in bwrap,
-# and must be in claybin too: only the exit status is compared, both fail.
+# and must be in mudbin too: only the exit status is compared, both fail.
 check "--perms not octal" $BASE --perms 0999 --dir /d --chdir / -- /usr/bin/true
 check "--perms then a non-creating option" \
     $BASE --perms 0700 --bind /tmp /x --chdir / -- /usr/bin/true
@@ -413,10 +413,10 @@ check "--args fd not a number" --args x $BASE --chdir / -- /usr/bin/true
 # it. the ids themselves differ per run, so compare with numbers normalized.
 b_json=$($BWRAP $BASE --json-status-fd 3 --chdir / -- /bin/sh -c 'exit 7' \
          3>&1 >/dev/null 2>/dev/null | sed 's/[0-9]\+/N/g' | tr -d '\n')
-c_json=$($CLAY  $BASE --json-status-fd 3 --chdir / -- /bin/sh -c 'exit 7' \
+c_json=$($MUD  $BASE --json-status-fd 3 --chdir / -- /bin/sh -c 'exit 7' \
          3>&1 >/dev/null 2>/dev/null | sed 's/[0-9]\+/N/g' | tr -d '\n')
 # "mnt-namespace" is reported only by a sandbox that made one. On a host
-# without unprivileged user namespaces a setuid bwrap still can and claybin
+# without unprivileged user namespaces a setuid bwrap still can and mudbin
 # cannot, and each says so truthfully -- so compare the rest of the shape.
 case "$c_json" in
     *'"mnt-namespace"'*) ;;
@@ -429,26 +429,26 @@ else
     FAIL=$((FAIL+1))
     printf '  FAIL  json-status-fd shape differs\n'
     printf '          bwrap  %s\n' "$b_json"
-    printf '          clay   %s\n' "$c_json"
+    printf '          mud   %s\n' "$c_json"
 fi
 
-# ---- where claybin is STRONGER than bubblewrap -------------------------------
+# ---- where mudbin is STRONGER than bubblewrap -------------------------------
 # these are not conformance cases -- bwrap cannot do them at all -- so they are
-# asserted directly. they are the reason to use claybin rather than bwrap.
+# asserted directly. they are the reason to use mudbin rather than bwrap.
 
 # 1. INHERITED FD LEAK. an open descriptor is authority no wall can revoke:
 #    landlock mediates path RESOLUTION and an already-open fd needs none. bwrap
 #    closes only the fds it knows about, so a caller who forgot they had a
-#    keyfile open has handed it to the guest. claybin closes the whole range.
+#    keyfile open has handed it to the guest. mudbin closes the whole range.
 SECRET=$(mktemp)
 echo "topsecret" > "$SECRET"
-leak_clay=$($CLAY $BASE --proc /proc --chdir / \
+leak_mud=$($MUD $BASE --proc /proc --chdir / \
             -- /bin/sh -c 'for f in /proc/self/fd/*; do readlink $f; done' \
             7<"$SECRET" 2>/dev/null | grep -c "$SECRET" || true)
 leak_bwrap=$($BWRAP $BASE --proc /proc --chdir / \
              -- /bin/sh -c 'for f in /proc/self/fd/*; do readlink $f; done' \
              7<"$SECRET" 2>/dev/null | grep -c "$SECRET" || true)
-if [ "$leak_clay" = "0" ]; then
+if [ "$leak_mud" = "0" ]; then
     PASS=$((PASS+1))
     printf '  ok    no inherited fd leak (bwrap leaks %s here)\n' "$leak_bwrap"
 else
@@ -458,7 +458,7 @@ fi
 rm -f "$SECRET"
 
 # 2. PER-PORT NETWORK. a network namespace is all-or-nothing, so bwrap can only
-#    offer --share-net. landlock (abi 4+) mediates TCP by port, so claybin can
+#    offer --share-net. landlock (abi 4+) mediates TCP by port, so mudbin can
 #    say "exactly 443" and have the kernel enforce it.
 NT=$(mktemp -u)
 cat > "$NT.c" <<'NTEOF'
@@ -484,9 +484,9 @@ int main(int argc, char** argv) {
 }
 NTEOF
 if cc -O0 -o "$NT" "$NT.c" 2>/dev/null; then
-    ok443=$($CLAY $BASE --bind-try "$NT" /nt --profile compiler-net \
+    ok443=$($MUD $BASE --bind-try "$NT" /nt --profile compiler-net \
             --allow-port 443 --chdir / -- /nt 443 2>&1 | head -1)
-    no80=$($CLAY $BASE --bind-try "$NT" /nt --profile compiler-net \
+    no80=$($MUD $BASE --bind-try "$NT" /nt --profile compiler-net \
            --allow-port 443 --chdir / -- /nt 80 2>&1 | head -1)
     # granted port: the kernel lets the connect through, so "refused" (nothing
     # listening) is a PASS. ungranted port: landlock denies it outright.
@@ -505,7 +505,7 @@ else
 fi
 rm -f "$NT" "$NT.c"
 
-# ---- claybin is deliberately stricter ---------------------------------------
+# ---- mudbin is deliberately stricter ---------------------------------------
 check_stricter "--not-a-security-boundary" \
     $BASE --not-a-security-boundary --chdir / -- /usr/bin/true
 check_stricter "--cap-add CAP_SYS_ADMIN" \
@@ -516,7 +516,7 @@ check_stricter "--cap-add ALL" \
 # ---- --audit must describe the invocation it was GIVEN -----------------------
 #
 # this exists because of a debugging session, not a hypothesis. the build
-# directory had a stale claybin-why binary left over from a deleted source file;
+# directory had a stale mudbin-why binary left over from a deleted source file;
 # it compiled its own hardcoded policy and reported a 12-op plan while the real
 # invocation had 77 ops. i read its output as authoritative and spent a long time
 # looking in the wrong layer for a bug that was somewhere else entirely.
@@ -525,7 +525,7 @@ check_stricter "--cap-add ALL" \
 # audit path answer for itself: if it stops reflecting the flags it was handed,
 # that is now a failure rather than a trap for whoever debugs next.
 
-audit_of() { $CLAY --audit "$@" -- /usr/bin/true 2>&1; }
+audit_of() { $MUD --audit "$@" -- /usr/bin/true 2>&1; }
 
 # more mounts must mean more ops. a hardcoded policy cannot vary.
 small=$(audit_of --ro-bind /usr /usr --chdir / | sed -n 's/^PLAN  \([0-9]*\) ops.*/\1/p')
@@ -563,20 +563,20 @@ else
     printf '  FAIL  --audit claimed strong net isolation with --share-net: [%s]\n' "$netline"
 fi
 
-# and claybin-audit, which takes NO arguments, must refuse them rather than
+# and mudbin-audit, which takes NO arguments, must refuse them rather than
 # ignore them -- the exact behaviour that made the stale binary so misleading.
-AUDIT_BIN=$(dirname "$CLAY")/claybin-audit
+AUDIT_BIN=$(dirname "$MUD")/mudbin-audit
 if [ -x "$AUDIT_BIN" ]; then
     if "$AUDIT_BIN" --ro-bind /usr /usr >/dev/null 2>&1; then
         FAIL=$((FAIL+1))
-        printf '  FAIL  claybin-audit silently accepted arguments it ignores\n'
+        printf '  FAIL  mudbin-audit silently accepted arguments it ignores\n'
     else
         PASS=$((PASS+1))
-        printf '  ok    claybin-audit refuses arguments it would ignore\n'
+        printf '  ok    mudbin-audit refuses arguments it would ignore\n'
     fi
 else
     SKIP=$((SKIP+1))
-    printf '  skip  claybin-audit not built\n'
+    printf '  skip  mudbin-audit not built\n'
 fi
 
 # ── --memory / --size parse their SUFFIXES ─────────────────────────────────
@@ -591,13 +591,13 @@ fi
 # checked by OBSERVING the cgroup from the host while the guest runs, not by
 # trusting the exit code: a cap that is silently wrong still exits 0 if it
 # happens to be large enough, and that is exactly the failure mode here.
-if [ -x "$CLAY" ]; then
+if [ -x "$MUD" ]; then
     # a cap the guest can live under must actually appear, at the right size.
     want=$((2 * 1024 * 1024 * 1024))
     got=""
     lost=0
     why="could not observe the sandbox cgroup"
-    # does claybin itself claim a cgroup memory cap on this host? if it does, a
+    # does mudbin itself claim a cgroup memory cap on this host? if it does, a
     # guest outside any sandbox cgroup is a broken promise, not a host that
     # cannot be observed -- so it fails instead of skipping.
     case "$(audit_of $BASE --memory 2G --chdir / | grep 'resource.memory')" in
@@ -607,10 +607,10 @@ if [ -x "$CLAY" ]; then
     if [ -d /sys/fs/cgroup ]; then
         # find the sandbox's cgroup THROUGH THE GUEST'S PID, never by globbing.
         #
-        # this used to read whichever clay-box-* `ls | head -1` listed first
-        # under our parent cgroup. but every process using claybin makes its
-        # clay-box-<pid> cgroups in that same delegating parent, and so does any
-        # sandbox whose cleanup never ran (a claybin-run killed by a signal never
+        # this used to read whichever mud-box-* `ls | head -1` listed first
+        # under our parent cgroup. but every process using mudbin makes its
+        # mud-box-<pid> cgroups in that same delegating parent, and so does any
+        # sandbox whose cleanup never ran (a mudbin-run killed by a signal never
         # reaches ~Group). a pids-only one has memory.max=max -- so this reported
         # "--memory 2G wrote memory.max=max" on hosts where the guest's own cap
         # was exactly right, because the glob found a stranger's cgroup first.
@@ -620,9 +620,9 @@ if [ -x "$CLAY" ]; then
         # gates the child until the attach succeeds. /proc/PID/cgroup is then
         # the kernel's own answer to "which cgroup is the guest in".
         INFO_OUT=$(mktemp)
-        "$CLAY" $BASE --memory 2G --info-fd 3 --chdir / -- /bin/sh -c 'sleep 1.2' \
+        "$MUD" $BASE --memory 2G --info-fd 3 --chdir / -- /bin/sh -c 'sleep 1.2' \
             3>"$INFO_OUT" >/dev/null 2>&1 &
-        clay_pid=$!
+        mud_pid=$!
         n=0
         while [ $n -lt 60 ]; do
             # only parse a COMPLETE record: a read that races the write could
@@ -632,12 +632,12 @@ if [ -x "$CLAY" ]; then
                 cpid=$(sed -n 's/.*"child-pid": *\([0-9][0-9]*\).*/\1/p' "$INFO_OUT")
             fi
             if [ -n "$cpid" ]; then
-                # the "0::" line is the unified hierarchy, which is what claybin
+                # the "0::" line is the unified hierarchy, which is what mudbin
                 # uses. on a hybrid host it is not the first line, and a path
                 # may itself contain ':', so neither head -1 nor cut -f3.
                 cg=$(sed -n 's/^0:://p' "/proc/$cpid/cgroup" 2>/dev/null)
                 case "$cg" in
-                    */clay-box-*)
+                    */mud-box-*)
                         got=$(cat "/sys/fs/cgroup$cg/memory.max" 2>/dev/null) ;;
                     "")
                         # unreadable, or the guest is already gone: nothing
@@ -649,13 +649,13 @@ if [ -x "$CLAY" ]; then
                 esac
                 break
             fi
-            # no early exit when claybin-run dies first: kill -0 still succeeds
+            # no early exit when mudbin-run dies first: kill -0 still succeeds
             # on it as an unreaped zombie. the loop just runs out, and wait's
             # exit code below reports the failure.
             n=$((n+1))
             sleep 0.05
         done
-        wait "$clay_pid"
+        wait "$mud_pid"
         rc=$?
         rm -f "$INFO_OUT"
 
@@ -686,7 +686,7 @@ if [ -x "$CLAY" ]; then
     # which strtoull negates to UINT64_MAX, the "unlimited" sentinel: the
     # sandbox ran with no memory cap at all.
     for bad in 16 0 16Gi 16X sixteen -1 " 2G" +2G 18446744073709551615; do
-        if "$CLAY" $BASE --memory "$bad" --chdir / -- /bin/true >/dev/null 2>&1
+        if "$MUD" $BASE --memory "$bad" --chdir / -- /bin/true >/dev/null 2>&1
         then
             FAIL=$((FAIL+1))
             printf '  FAIL  --memory %s was accepted\n' "$bad"
@@ -696,12 +696,12 @@ if [ -x "$CLAY" ]; then
         fi
     done
 
-    # claybin-only refusals. none of these has a bwrap baseline to diff
+    # mudbin-only refusals. none of these has a bwrap baseline to diff
     # against: each is a flag that used to be accepted and then did something
     # other than what it says. a refusal is checked by exit status alone.
     refuse() {
         desc="$1"; shift
-        if "$CLAY" "$@" >/dev/null 2>&1; then
+        if "$MUD" "$@" >/dev/null 2>&1; then
             FAIL=$((FAIL+1))
             printf '  FAIL  %s was accepted\n' "$desc"
         else
@@ -765,7 +765,7 @@ if [ -x "$CLAY" ]; then
     rm -f "$ARGS_BIN"
 else
     SKIP=$((SKIP+1))
-    printf '  skip  claybin-run not built\n'
+    printf '  skip  mudbin-run not built\n'
 fi
 
 echo

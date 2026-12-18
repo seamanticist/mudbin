@@ -6,7 +6,7 @@ it should do.
 
 ## why
 
-every backend claybin has now runs the guest on the host's kernel. namespaces,
+every backend mudbin has now runs the guest on the host's kernel. namespaces,
 landlock, seccomp, cgroups, appcontainer and seatbelt are all rules the host
 kernel enforces on itself. they are good walls, but they share one weakness:
 a bug in the kernel is a bug in every wall at once.

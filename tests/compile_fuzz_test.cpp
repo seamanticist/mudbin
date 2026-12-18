@@ -19,13 +19,13 @@
 
 #include "harness.hpp"
 
-#include "claybin/bpf/emit.hpp"
-#include "claybin/plan/compile.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/bpf/emit.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 namespace {
 
@@ -370,14 +370,14 @@ int main(int argc, char** argv) {
     std::uint64_t base = 0xC1A7B10Bull;
     int iters = 3000;
     int compose_iters = 800;
-    if (const char* e = std::getenv("CLAY_FUZZ_CASES")) {
+    if (const char* e = std::getenv("MUD_FUZZ_CASES")) {
         long v = std::strtol(e, nullptr, 10);
         if (v > 0) {
             iters = static_cast<int>(v);
             compose_iters = static_cast<int>(v / 4 + 1);
         }
     }
-    if (const char* e = std::getenv("CLAY_FUZZ_SEED")) {
+    if (const char* e = std::getenv("MUD_FUZZ_SEED")) {
         // mixed in rather than replacing, so the default campaign stays exactly
         // reproducible while a different base explores new ground.
         base += std::strtoull(e, nullptr, 10) * 0x9E3779B97F4A7C15ull;

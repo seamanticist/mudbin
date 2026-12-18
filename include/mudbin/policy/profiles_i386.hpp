@@ -1,4 +1,4 @@
-// claybin: syscall profiles for 32-bit (i386) programs on an x86_64 host.
+// mudbin: syscall profiles for 32-bit (i386) programs on an x86_64 host.
 //
 // the x86_64 kernel runs i386 programs through a second syscall table, with
 // different numbers for the same calls: 37 is kill here and getpid there. a
@@ -15,10 +15,10 @@
 // x32 (the third x86 ABI) is never allowed: bpf::compile kills it outright.
 #pragma once
 
-#include "claybin/policy/profiles.hpp"   // kPrctlAllowed, kPersonalityAllowed
-#include "claybin/policy/syscalls.hpp"
+#include "mudbin/policy/profiles.hpp"   // kPrctlAllowed, kPersonalityAllowed
+#include "mudbin/policy/syscalls.hpp"
 
-namespace clay::profiles_i386 {
+namespace mud::profiles_i386 {
 
 // the bare minimum for a dynamically linked program to start, run and exit.
 // same contract as profiles::base(): no execve, so not for spawn().
@@ -381,4 +381,4 @@ inline SyscallPolicy& add_socket_families(SyscallPolicy& p) {
     return p;
 }
 
-}  // namespace clay::profiles_i386
+}  // namespace mud::profiles_i386

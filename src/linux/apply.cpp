@@ -1,4 +1,4 @@
-// claybin: the post-fork path.
+// mudbin: the post-fork path.
 //
 // RULES FOR THIS FILE, all of them load-bearing:
 //
@@ -16,7 +16,7 @@
 // this is why the Plan is a flat arena of POD ops: walking it needs no
 // allocation, and every string it hands to a syscall is already nul-terminated
 // inside the arena.
-#include "claybin/plan/plan.hpp"
+#include "mudbin/plan/plan.hpp"
 
 
 #include <cerrno>
@@ -32,7 +32,7 @@
 #include <type_traits>
 #include <unistd.h>
 
-namespace clay {
+namespace mud {
 
 
 namespace {
@@ -149,7 +149,7 @@ long open_beneath(int root_fd, const char* rel, std::uint64_t flags, std::uint32
 // kept in step with compile.cpp's kNewRoot by a static check in the test, not by
 // hope: if the two ever disagree, confinement silently stops applying because
 // the prefix no longer matches.
-constexpr const char* kGuestRoot = "/tmp/.clay/newroot";
+constexpr const char* kGuestRoot = "/tmp/.mud/newroot";
 
 // strip the staging-root prefix, yielding a path relative to it. returns null if
 // `path` is not under the root, which is the caller's signal that confinement
@@ -157,7 +157,7 @@ constexpr const char* kGuestRoot = "/tmp/.clay/newroot";
 const char* relative_to_guest_root(const char* path) {
     // compare against the root, stopping at the end of EITHER string. the first
     // version only checked kGuestRoot's terminator, so a shorter path -- e.g.
-    // "/tmp/.clay", which really is passed here -- was read past its end. that
+    // "/tmp/.mud", which really is passed here -- was read past its end. that
     // is undefined behaviour, and in practice it matched whatever followed in
     // memory and misclassified staging paths as guest paths.
     std::size_t i = 0;
@@ -166,7 +166,7 @@ const char* relative_to_guest_root(const char* path) {
         if (path[i] != kGuestRoot[i]) return nullptr;
     }
     if (path[i] == '\0') return path + i;  // the root itself
-    if (path[i] != '/') return nullptr;     // a sibling like /tmp/.clay/newrootX
+    if (path[i] != '/') return nullptr;     // a sibling like /tmp/.mud/newrootX
     while (path[i] == '/') ++i;            // BENEATH rejects a leading slash
     return path + i;
 }
@@ -772,7 +772,7 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 // destination was /work/out/mnt created the mountpoint at
                 // /tmp/victim/mnt, on the host.
                 //
-                // the staging paths (/tmp/.clay and its newroot) also come
+                // the staging paths (/tmp/.mud and its newroot) also come
                 // through here and are NOT under the guest root, so they take the
                 // plain path -- correctly, since we create them ourselves before
                 // any caller-supplied mount exists.
@@ -1046,7 +1046,7 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                     // a fixed name inside our own staging tmpfs. it is unlinked
                     // moments later and the tmpfs is gone after the pivot, so a
                     // predictable name costs nothing here.
-                    const char* base = "/tmp/.clay/bindfile";
+                    const char* base = "/tmp/.mud/bindfile";
                     std::size_t n = 0;
                     for (; base[n]; ++n) tmp_path[n] = base[n];
                     // distinguish multiple bind-datas by fd number
@@ -1628,5 +1628,5 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
     return {};
 }
 
-}  // namespace clay
+}  // namespace mud
 

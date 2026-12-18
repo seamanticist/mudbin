@@ -1,4 +1,4 @@
-// claybin: file descriptors as capabilities.
+// mudbin: file descriptors as capabilities.
 //
 // an fd is the purest capability in unix. it is unforgeable (you cannot make one
 // up), unambiguous (it names an object, not a path that might be re-pointed
@@ -18,9 +18,9 @@
 #include <string>
 #include <utility>
 
-#include "claybin/core/error.hpp"
+#include "mudbin/core/error.hpp"
 
-namespace clay {
+namespace mud {
 
 // a descriptor the CALLER owns and we merely read. copying one is fine, because
 // copying does not transfer the duty to close.
@@ -44,7 +44,7 @@ class BorrowedFd {
 // a descriptor WE own and must close. move-only, closes in the destructor, so a
 // plan that is built and then abandoned cannot leak one into the next sandbox.
 //
-// this is affine in the same sense as the rest of claybin's typestate: you get
+// this is affine in the same sense as the rest of mudbin's typestate: you get
 // exactly one chance to use it, and the type will not let you use it twice.
 class OwnedFd {
   public:
@@ -114,4 +114,4 @@ struct FdContent {
 // caller's own view of the filesystem still applies.
 std::string resolve_fd(BorrowedFd fd);
 
-}  // namespace clay
+}  // namespace mud

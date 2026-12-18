@@ -5,12 +5,12 @@
 
 #include <type_traits>
 
-#include "claybin/core/witness.hpp"
-#include "claybin/policy/policy.hpp"
+#include "mudbin/core/witness.hpp"
+#include "mudbin/policy/policy.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 // ---------------------------------------------------------------------------
 // compile-time shape of the api

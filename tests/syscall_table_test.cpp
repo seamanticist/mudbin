@@ -16,19 +16,19 @@
 #include <cstring>
 #include <string_view>
 
-#include "claybin/policy/profiles.hpp"
-#include "claybin/bpf/emit.hpp"
+#include "mudbin/policy/profiles.hpp"
+#include "mudbin/bpf/emit.hpp"
 
 // the aarch64 tables, compiled for that arch in their own translation unit so
 // they can be checked here. see profiles_aarch64.cpp.
-namespace clay::arm {
+namespace mud::arm {
 SyscallPolicy base();
 SyscallPolicy compiler();
 SyscallPolicy compiler_with_network();
-}  // namespace clay::arm
+}  // namespace mud::arm
 
-using namespace clay;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::test;
 
 #if defined(__linux__) && defined(__x86_64__)
 
@@ -277,7 +277,7 @@ bool permitted(const SyscallPolicy& p, long nr) {
 
 }  // namespace
 
-namespace clay::test { void check_i386_table(); }
+namespace mud::test { void check_i386_table(); }
 
 int main() {
     check_i386_table();
@@ -514,7 +514,7 @@ int main() {
     // disagreed with it, and a second independent list is what catches that.
     //
     // the profiles are compiled for aarch64 by a separate translation unit
-    // (profiles_aarch64.cpp) which defines CLAY_PROFILE_ARCH_AARCH64, so both
+    // (profiles_aarch64.cpp) which defines MUD_PROFILE_ARCH_AARCH64, so both
     // tables exist in this binary at once.
     {
         struct Arm {

@@ -1,10 +1,10 @@
-// claybin: kernel capability probe.
+// mudbin: kernel capability probe.
 //
 // split from compile.cpp on purpose: compile() is pure and testable against a
 // described kernel, this file is the only place that asks the real one.
-#include "claybin/plan/compile.hpp"
+#include "mudbin/plan/compile.hpp"
 
-#include "claybin/linux/cgroup.hpp"
+#include "mudbin/linux/cgroup.hpp"
 
 #include <cerrno>
 #include <cstdio>
@@ -20,7 +20,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-namespace clay {
+namespace mud {
 
 namespace {
 
@@ -92,7 +92,7 @@ bool probe_userns() {
 
     // the sysctls and the path are necessary but NOT sufficient, and trusting
     // them was a real bug: on a GitHub Actions runner all three say yes, the
-    // unshare succeeds, and writing uid_map then fails with EACCES -- so claybin
+    // unshare succeeds, and writing uid_map then fails with EACCES -- so mudbin
     // reported `user ns yes`, claimed process isolation, and every spawn died at
     // setup with a bare errno=13.
     //
@@ -172,8 +172,8 @@ bool enter_ns(int flags, uid_t uid, gid_t gid) {
 // scratch dir, write a file, remount read-only, expect EROFS. then the
 // parent must see the dir still empty.
 bool probe_mount_ns() {
-    char dir[] = "/tmp/.clay-probe-XXXXXX";
-    // no scratch dir means claybin could not stage a root here either
+    char dir[] = "/tmp/.mud-probe-XXXXXX";
+    // no scratch dir means mudbin could not stage a root here either
     if (!::mkdtemp(dir)) return false;
     char a[sizeof dir + 2], b[sizeof dir + 2];
     std::snprintf(a, sizeof a, "%s/a", dir);
@@ -298,4 +298,4 @@ HostCapabilities probe_host() {
 }
 
 
-}  // namespace clay
+}  // namespace mud

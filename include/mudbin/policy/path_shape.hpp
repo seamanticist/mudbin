@@ -1,13 +1,13 @@
 #pragma once
-// claybin: path-shape rules.
+// mudbin: path-shape rules.
 //
 // A table of "what does this path LOOK like" predicates, matched without
-// allocation. The rules are DATA the caller supplies; claybin supplies the
+// allocation. The rules are DATA the caller supplies; mudbin supplies the
 // matching, because getting path matching right is a kernel-adjacent problem
 // with a documented vulnerability class attached and no reason for every
 // embedder to re-derive it.
 //
-// ── Why this is a claybin concern and not an embedder's ─────────────────
+// ── Why this is a mudbin concern and not an embedder's ─────────────────
 //
 // The mechanism is general: "classify a path by its shape, using whole
 // components rather than substrings". The POLICY -- which shapes matter, and
@@ -41,9 +41,9 @@
 #include <span>
 #include <string_view>
 
-#include "claybin/policy/filesystem.hpp"  // path::basename, path::has_component
+#include "mudbin/policy/filesystem.hpp"  // path::basename, path::has_component
 
-namespace clay {
+namespace mud {
 
 // How a rule's needle is matched against a path.
 enum class ShapeMatch : std::uint8_t {
@@ -60,7 +60,7 @@ enum class ShapeMatch : std::uint8_t {
     Suffix,
 };
 
-// One rule. `tag` is an opaque integer the caller gives meaning to -- claybin
+// One rule. `tag` is an opaque integer the caller gives meaning to -- mudbin
 // has no opinion about what a matched path signifies, so it does not model
 // one. An enum cast to std::uint32_t is the intended use.
 struct ShapeRule {
@@ -99,4 +99,4 @@ struct ShapeRule {
     return false;
 }
 
-}  // namespace clay
+}  // namespace mud

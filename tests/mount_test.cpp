@@ -17,13 +17,13 @@
 #include <unistd.h>
 #endif
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 #if defined(__linux__)
 namespace {
@@ -41,7 +41,7 @@ int probe(const char* what) {
     }
     if (std::strcmp(what, "usr_readonly") == 0) {
         // a read-only bind must reject writes
-        int fd = ::open("/usr/.clay_probe", O_WRONLY | O_CREAT, 0600);
+        int fd = ::open("/usr/.mud_probe", O_WRONLY | O_CREAT, 0600);
         if (fd >= 0) {
             ::close(fd);
             return 0;  // escape: we wrote to a ro bind
@@ -49,7 +49,7 @@ int probe(const char* what) {
         return 1;
     }
     if (std::strcmp(what, "tmp_writable") == 0) {
-        int fd = ::open("/tmp/clay_probe", O_WRONLY | O_CREAT, 0600);
+        int fd = ::open("/tmp/mud_probe", O_WRONLY | O_CREAT, 0600);
         if (fd < 0) return 1;
         ::close(fd);
         return 0;  // expected: tmpfs is writable
@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // the flatpak-shaped invocation, as claybin spells it. compare:
+    // the flatpak-shaped invocation, as mudbin spells it. compare:
     //   bwrap --unshare-all --ro-bind /usr /usr --symlink usr/lib /lib
     //         --proc /proc --dev /dev --tmpfs /tmp --chdir / -- CMD
     // (the trailing backslashes are gone on purpose: a `\` at the end of a
@@ -236,7 +236,7 @@ int main(int argc, char** argv) {
 
     // ---- the symlink escape --------------------------------------------
     //
-    // this one is not about what the GUEST can do -- it is about what claybin
+    // this one is not about what the GUEST can do -- it is about what mudbin
     // itself does while building the tree, before the guest exists.
     //
     // --file and --bind-data materialise a caller's fd at a guest path. that
@@ -251,7 +251,7 @@ int main(int argc, char** argv) {
     // guest cannot see this: by the time the guest runs, the damage is done and
     // the guest's own view looks perfectly normal.
     {
-        char dir[] = "/tmp/clay-symlink-XXXXXX";
+        char dir[] = "/tmp/mud-symlink-XXXXXX";
         if (::mkdtemp(dir) != nullptr) {
             char evil[256], victim[256], canary[256], payload[256];
             std::snprintf(evil, sizeof evil, "%s/evil", dir);
@@ -436,7 +436,7 @@ int main(int argc, char** argv) {
     // agent's shell failing with errno 30 now and then. the target only has to
     // EXIST; setup must succeed and leave the file's bytes alone.
     {
-        char dir[] = "/tmp/clay-rofile-XXXXXX";
+        char dir[] = "/tmp/mud-rofile-XXXXXX";
         if (::mkdtemp(dir) != nullptr) {
             char inside[256], src[256];
             std::snprintf(inside, sizeof inside, "%s/Makefile", dir);
@@ -502,7 +502,7 @@ int main(int argc, char** argv) {
     // scoping applies to open_tree(OPEN_TREE_CLONE), which is the other route to
     // a path-free bind -- so neither can close bind_fd's window.
     {
-        char dir[] = "/tmp/clay-fdmount-XXXXXX";
+        char dir[] = "/tmp/mud-fdmount-XXXXXX";
         if (::mkdtemp(dir) != nullptr) {
             char src[256], dst[256];
             std::snprintf(src, sizeof src, "%s/src", dir);

@@ -1,11 +1,11 @@
-// claybin: error type. no exceptions anywhere in this library.
+// mudbin: error type. no exceptions anywhere in this library.
 #pragma once
 
 #include <cstdint>
 #include <expected>
 #include <string_view>
 
-namespace clay {
+namespace mud {
 
 enum class Errc : std::uint16_t {
     ok = 0,
@@ -58,4 +58,4 @@ using Result = std::expected<T, Error>;
 
 using Status = std::expected<void, Error>;
 
-}  // namespace clay
+}  // namespace mud

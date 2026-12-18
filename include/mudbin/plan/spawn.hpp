@@ -1,8 +1,8 @@
-// claybin: a minimal spawn, for tests and for callers with no event loop.
+// mudbin: a minimal spawn, for tests and for callers with no event loop.
 //
 // deliberately small. it forks, applies the plan, and execs. it does NOT
 // supervise: no timeout, no output pumping, no reaping strategy. that is the
-// loop's job (see docs/jaal.md), and claybin refuses to grow one.
+// loop's job (see docs/jaal.md), and mudbin refuses to grow one.
 //
 // the one thing it does own is the fork/exec boundary itself, because that is
 // where the async-signal-safety rules live and they are easy to get wrong.
@@ -11,11 +11,11 @@
 #include <span>
 #include <string_view>
 
-#include "claybin/core/error.hpp"
-#include "claybin/linux/cgroup.hpp"
-#include "claybin/plan/plan.hpp"
+#include "mudbin/core/error.hpp"
+#include "mudbin/linux/cgroup.hpp"
+#include "mudbin/plan/plan.hpp"
 
-namespace clay {
+namespace mud {
 
 struct Command {
     const char* program{nullptr};
@@ -107,4 +107,4 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
 inline constexpr int kExitPlanFailed = 126;
 inline constexpr int kExitExecFailed = 127;
 
-}  // namespace clay
+}  // namespace mud

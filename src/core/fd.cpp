@@ -1,10 +1,10 @@
-#include "claybin/core/fd.hpp"
+#include "mudbin/core/fd.hpp"
 
 #include <cstdio>
 
 #include <unistd.h>
 
-namespace clay {
+namespace mud {
 
 void OwnedFd::reset() {
     if (fd_ < 0) return;
@@ -34,4 +34,4 @@ std::string resolve_fd(BorrowedFd fd) {
     return s;
 }
 
-}  // namespace clay
+}  // namespace mud

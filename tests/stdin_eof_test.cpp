@@ -1,7 +1,7 @@
 // stdin_eof_test -- a sandboxed child sees EOF when its supervisor closes stdin.
 //
 // A long-lived child (an MCP server, an ACP agent) is told to finish by EOF on
-// its stdin. claybin's setup processes that stay behind -- the outer waiter and
+// its stdin. mudbin's setup processes that stay behind -- the outer waiter and
 // the pid-1 shepherd -- never exec, so CLOEXEC does nothing for them, and they
 // used to keep a copy of every descriptor the caller had at fork time. One of
 // those is the write end of the guest's stdin pipe: the supervisor closes its
@@ -22,12 +22,12 @@
 #include <unistd.h>
 #endif
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::test;
 
 int main() {
 #if defined(__linux__)

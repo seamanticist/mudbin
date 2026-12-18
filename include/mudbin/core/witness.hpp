@@ -1,4 +1,4 @@
-// claybin: proof-carrying guarantees.
+// mudbin: proof-carrying guarantees.
 //
 // a Witness<Cap> is evidence that a mechanism was actually installed. its
 // constructor is private and only a backend can reach it, so a guarantee cannot
@@ -9,9 +9,9 @@
 #include <cstdint>
 #include <optional>
 
-#include "claybin/core/lattice.hpp"
+#include "mudbin/core/lattice.hpp"
 
-namespace clay {
+namespace mud {
 
 // capability tags. these are the portable vocabulary: what a caller is allowed
 // to *ask about*, independent of which os is underneath.
@@ -167,7 +167,7 @@ class GuaranteeReport {
     // everywhere i asked for".
     Enforcement weakest_of(std::initializer_list<CapId> ids) const {
         Enforcement acc = Enforcement::isolated;
-        for (CapId id : ids) acc = clay::meet(acc, strength(id));
+        for (CapId id : ids) acc = mud::meet(acc, strength(id));
         return acc;
     }
 
@@ -205,4 +205,4 @@ class GuaranteeReport::Builder {
     GuaranteeReport report_{};
 };
 
-}  // namespace clay
+}  // namespace mud

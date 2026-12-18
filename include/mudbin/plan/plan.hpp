@@ -1,4 +1,4 @@
-// claybin: the compiled plan.
+// mudbin: the compiled plan.
 //
 // everything that can fail, allocate, take a lock, or call into libc happens
 // while BUILDING a plan. applying one is a loop of raw syscalls: no malloc, no
@@ -25,9 +25,9 @@
 #include <utility>
 #include <vector>
 
-#include "claybin/core/error.hpp"
+#include "mudbin/core/error.hpp"
 
-namespace clay {
+namespace mud {
 
 // ---------------------------------------------------------------------------
 // phases
@@ -644,4 +644,4 @@ class PlanBuilder {
     bool ordering_broken_{false};
 };
 
-}  // namespace clay
+}  // namespace mud

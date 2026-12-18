@@ -1,12 +1,12 @@
-// claybin: cgroup v2 resource limits.
+// mudbin: cgroup v2 resource limits.
 //
-// this is the only mechanism in claybin that is not purely the sandboxed
+// this is the only mechanism in mudbin that is not purely the sandboxed
 // process's own business, and that shapes the whole design.
 //
 // cgroup v2 has a "no internal process" rule: you cannot enable controllers in
 // a cgroup's subtree_control while that cgroup contains processes. so whether
-// claybin can create a limited cgroup at all depends on HOW ITS CALLER WAS
-// LAUNCHED, not on anything claybin does:
+// mudbin can create a limited cgroup at all depends on HOW ITS CALLER WAS
+// LAUNCHED, not on anything mudbin does:
 //
 //   - launched into a delegated scope of its own (systemd-run --scope, a
 //     container, a service unit with Delegate=yes): works, full strength.
@@ -29,10 +29,10 @@
 #include <cstdint>
 #include <string>
 
-#include "claybin/core/error.hpp"
-#include "claybin/policy/resources.hpp"
+#include "mudbin/core/error.hpp"
+#include "mudbin/policy/resources.hpp"
 
-namespace clay::cgroup {
+namespace mud::cgroup {
 
 // what the host lets us do with cgroups. three states, not a bool, because
 // "mounted" and "usable by us" are very different things.
@@ -151,4 +151,4 @@ class Group {
 Result<Group> create(const Probe& probe, const ResourceLimits& limits,
                      std::string_view name_hint);
 
-}  // namespace clay::cgroup
+}  // namespace mud::cgroup

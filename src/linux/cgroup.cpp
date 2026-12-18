@@ -1,4 +1,4 @@
-#include "claybin/linux/cgroup.hpp"
+#include "mudbin/linux/cgroup.hpp"
 
 
 #include <cerrno>
@@ -8,7 +8,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace clay::cgroup {
+namespace mud::cgroup {
 namespace {
 
 constexpr const char* kRoot = "/sys/fs/cgroup";
@@ -131,8 +131,8 @@ Probe probe() {
     // compile, so this compounds per launch -- i found my shell 330 levels down,
     // with the terminal unable to print its own cgroup path.
     //
-    // a sibling is stable: once we live in <parent>/clay-main, a later probe
-    // computes the same <parent>/clay-main and the mkdir is a no-op EEXIST.
+    // a sibling is stable: once we live in <parent>/mud-main, a later probe
+    // computes the same <parent>/mud-main and the mkdir is a no-op EEXIST.
     std::string leaf_dir;
     bool already_leaf = false;
     std::string parent_path;
@@ -140,11 +140,11 @@ Probe probe() {
         std::size_t slash = pr.own_path.rfind('/');
         if (slash != std::string::npos && slash > 0) {
             parent_path = pr.own_path.substr(0, slash);
-            leaf_dir = parent_path + "/clay-main";
+            leaf_dir = parent_path + "/mud-main";
             already_leaf = (pr.own_path == leaf_dir);
         }
     }
-    if (leaf_dir.empty()) leaf_dir = pr.own_path + "/clay-main";
+    if (leaf_dir.empty()) leaf_dir = pr.own_path + "/mud-main";
 
     // the case that matters for repeat runs: we are already the leaf, and our
     // PARENT already delegates. nothing needs doing -- a sandbox cgroup becomes
@@ -251,7 +251,7 @@ Probe probe() {
     if (!st) {
         pr.availability = Availability::unusable;
         // EBUSY even after the leaf move means something else holds this
-        // cgroup, and the fix is on the launching side, not in claybin.
+        // cgroup, and the fix is on the launching side, not in mudbin.
         pr.reason = st.error().sys_errno == EBUSY
                         ? "cgroup holds processes we cannot move; launch in a delegated "
                           "scope (systemd-run --user --scope) for cgroup limits"
@@ -262,7 +262,7 @@ Probe probe() {
     // it worked. confirm a child actually gets the controllers, using a scratch
     // cgroup that holds NO processes -- so removing it cannot fail and cannot
     // strand anything.
-    std::string probe_dir = pr.own_path + "/.clay-probe";
+    std::string probe_dir = pr.own_path + "/.mud-probe";
     ::mkdir(probe_dir.c_str(), 0755);
     char child_ctl[512] = "";
     std::string cc = probe_dir + "/cgroup.controllers";
@@ -324,15 +324,15 @@ Result<Group> create(const Probe& pr, const ResourceLimits& limits,
     //     the second was compiled but not yet spawned, its rmdir removed the
     //     second's cgroup and the second attach failed.
     //   - a directory that already had our name -- left by a dead process that
-    //     had our pid (a claybin-run killed by a signal never runs ~Group), or
-    //     made by a claybin in another pid namespace, where the same pid can be
+    //     had our pid (a mudbin-run killed by a signal never runs ~Group), or
+    //     made by a mudbin in another pid namespace, where the same pid can be
     //     live -- was adopted with its old limits still in it. we only write
     //     the limits the policy sets, so a pids-only policy inherited a stale
     //     memory.max, and the guest could land beside processes still living
     //     in that cgroup.
     //
-    // clay-<hint>-<pid> first, so `ls` still says which process owns a sandbox;
-    // clay-<hint>-<pid>-<n> when that is taken. mkdir is the atomic
+    // mud-<hint>-<pid> first, so `ls` still says which process owns a sandbox;
+    // mud-<hint>-<pid>-<n> when that is taken. mkdir is the atomic
     // test-and-set: no counter, no lock, no state in the library, and correct
     // across threads and processes alike. the bound only caps the work if the
     // parent is somehow full of our names; then we fail, we do not spin.
@@ -341,10 +341,10 @@ Result<Group> create(const Probe& pr, const ResourceLimits& limits,
     for (int attempt = 0; attempt < kMaxNameAttempts && fresh.empty(); ++attempt) {
         char name[128];
         if (attempt == 0)
-            std::snprintf(name, sizeof name, "clay-%.*s-%d", hint_len, name_hint.data(),
+            std::snprintf(name, sizeof name, "mud-%.*s-%d", hint_len, name_hint.data(),
                           self_pid);
         else
-            std::snprintf(name, sizeof name, "clay-%.*s-%d-%d", hint_len, name_hint.data(),
+            std::snprintf(name, sizeof name, "mud-%.*s-%d-%d", hint_len, name_hint.data(),
                           self_pid, attempt);
         std::string candidate = parent + "/" + name;
         if (::mkdir(candidate.c_str(), 0755) == 0)
@@ -493,5 +493,5 @@ void Group::release() {
     }
 }
 
-}  // namespace clay::cgroup
+}  // namespace mud::cgroup
 

@@ -1,4 +1,4 @@
-// claybin: authority lattice.
+// mudbin: authority lattice.
 //
 // every policy component is a bounded meet-semilattice. composition is meet,
 // so composing policies can only ever remove authority. this file defines the
@@ -10,7 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace clay {
+namespace mud {
 
 // ---------------------------------------------------------------------------
 // concept
@@ -159,4 +159,4 @@ constexpr const char* to_string(Enforcement e) {
     return "?";
 }
 
-}  // namespace clay
+}  // namespace mud

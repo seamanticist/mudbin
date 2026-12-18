@@ -10,10 +10,10 @@
 // the guest is THIS binary re-execed with one argument, the way escape_test
 // does it: a shell needs its own interpreter, loader and symlink farm inside
 // the box, and that has nothing to do with what is being tested.
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/policy.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/policy.hpp"
+#include "mudbin/policy/profiles.hpp"
 #include "harness.hpp"
 
 #include <cstdio>
@@ -25,8 +25,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-using namespace clay;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::test;
 
 namespace {
 
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     self[sl] = '\0';
     // /tmp is the box's own tmpfs, so a bind target can be created there;
     // inside the read-only /usr bind it would be EROFS.
-    constexpr const char* kGuestPath = "/tmp/clay-proxy-guest";
+    constexpr const char* kGuestPath = "/tmp/mud-proxy-guest";
 
     // a box with network authority AND its own namespace, plus the listener.
     // the ELF interpreter is /lib64/ld-linux-x86-64.so.2, and on a merged-/usr

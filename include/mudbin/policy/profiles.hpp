@@ -1,4 +1,4 @@
-// claybin: ready-made syscall profiles.
+// mudbin: ready-made syscall profiles.
 //
 // hand-writing an allow-list is how people get this wrong: miss one syscall the
 // libc startup path needs and the child dies before main(), usually with a
@@ -8,36 +8,36 @@
 // arch-independent, only these constants are not.
 #pragma once
 
-#include "claybin/policy/syscalls.hpp"
+#include "mudbin/policy/syscalls.hpp"
 
 // the namespace is overridable for the same reason the arch is: a test that
 // wants both tables in one binary needs them to be DIFFERENT symbols. these are
-// inline functions, so two translation units defining `clay::profiles::base()`
+// inline functions, so two translation units defining `mud::profiles::base()`
 // differently is an ODR violation the linker resolves by silently picking one --
 // which is not a diagnostic, it is a wrong answer.
-#if !defined(CLAY_PROFILES_NAMESPACE)
-#define CLAY_PROFILES_NAMESPACE profiles
+#if !defined(MUD_PROFILES_NAMESPACE)
+#define MUD_PROFILES_NAMESPACE profiles
 #endif
 
-namespace clay::CLAY_PROFILES_NAMESPACE {
+namespace mud::MUD_PROFILES_NAMESPACE {
 
 // which arch's syscall table to compile. normally the one we are building for,
 // but overridable so the tables can be TESTED on a different host: an untested
 // syscall table is a list of guesses, and cross-compiling the whole library
 // just to check 130 numbers is a poor trade.
 //
-// CLAY_PROFILE_ARCH_AARCH64 selects the aarch64 block regardless of host. it
+// MUD_PROFILE_ARCH_AARCH64 selects the aarch64 block regardless of host. it
 // only changes which numbers the tables contain -- it cannot make a filter for
 // the wrong arch get INSTALLED, because bpf::compile() guards on the real
 // audit arch from native_arch() and that is not overridable.
-#if defined(CLAY_PROFILE_ARCH_AARCH64)
-#define CLAY_PROFILES_AARCH64 1
-#elif defined(CLAY_PROFILE_ARCH_X86_64)
-#define CLAY_PROFILES_X86_64 1
+#if defined(MUD_PROFILE_ARCH_AARCH64)
+#define MUD_PROFILES_AARCH64 1
+#elif defined(MUD_PROFILE_ARCH_X86_64)
+#define MUD_PROFILES_X86_64 1
 #elif defined(__x86_64__)
-#define CLAY_PROFILES_X86_64 1
+#define MUD_PROFILES_X86_64 1
 #elif defined(__aarch64__)
-#define CLAY_PROFILES_AARCH64 1
+#define MUD_PROFILES_AARCH64 1
 #endif
 
 // prctl options a guest may use: each acts only on the caller's own process.
@@ -78,7 +78,7 @@ inline void allow_stacked_filter(SyscallPolicy& p, SysNr seccomp_nr) {
     for (SysNr nr : killed) p.deny(nr, 1 /* EPERM */);
 }
 
-#if defined(CLAY_PROFILES_X86_64)
+#if defined(MUD_PROFILES_X86_64)
 
 // the bare minimum for a dynamically linked program to start, run, and exit.
 // anything that cannot be justified as "libc needs this before main" belongs in
@@ -228,7 +228,7 @@ inline SyscallPolicy base() {
         //
         // being straight about the severity: setfsuid needs CAP_SETUID, and the
         // sandbox drops the whole bounding set before seccomp, so this was not
-        // exploitable -- measured, the fsuid does not budge inside claybin.
+        // exploitable -- measured, the fsuid does not budge inside mudbin.
         // it was defence-in-depth that had quietly stopped being defence. the
         // real fix is not this line, it is syscall_table_test, which resolves
         // every name through the kernel's own headers so the next mislabelled
@@ -678,7 +678,7 @@ inline SyscallPolicy compiler_with_network() {
     return p;
 }
 
-#elif defined(CLAY_PROFILES_AARCH64)
+#elif defined(MUD_PROFILES_AARCH64)
 
 // ---------------------------------------------------------------------------
 // aarch64.
@@ -1007,12 +1007,12 @@ inline SyscallPolicy compiler_with_network() { return SyscallPolicy::nothing(); 
 
 #endif
 
-}  // namespace clay::CLAY_PROFILES_NAMESPACE
+}  // namespace mud::MUD_PROFILES_NAMESPACE
 
 // these are per-inclusion decisions, not global state. leaving them defined
-// would mean a second include with a different CLAY_PROFILE_ARCH_* silently kept
+// would mean a second include with a different MUD_PROFILE_ARCH_* silently kept
 // the first one's tables -- the include guard already makes that a trap, and a
 // stale macro would make it a confusing one.
-#undef CLAY_PROFILES_X86_64
-#undef CLAY_PROFILES_AARCH64
-#undef CLAY_PROFILES_NAMESPACE
+#undef MUD_PROFILES_X86_64
+#undef MUD_PROFILES_AARCH64
+#undef MUD_PROFILES_NAMESPACE

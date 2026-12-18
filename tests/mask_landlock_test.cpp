@@ -35,12 +35,12 @@
 #include <unistd.h>
 #endif
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::test;
 
 #if defined(__linux__)
 
@@ -186,7 +186,7 @@ struct Fixture {
 };
 
 Fixture make_fixture() {
-    char tmpl[] = "/tmp/clay_mask_XXXXXX";
+    char tmpl[] = "/tmp/mud_mask_XXXXXX";
     char* base = ::mkdtemp(tmpl);
     Fixture f{std::string{base} + "/ws", std::string{base} + "/secrets"};
     ::mkdir(f.ws.c_str(), 0755);

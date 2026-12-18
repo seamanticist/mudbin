@@ -9,13 +9,13 @@
 
 #include "harness.hpp"
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/policy/mounts.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/policy/mounts.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 namespace {
 

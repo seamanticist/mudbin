@@ -1,7 +1,7 @@
 // path shapes: the matcher, not the rules.
 //
-// This tests the MECHANISM claybin owns. Which shapes matter is an embedder's
-// policy (see xibe's trust-handoff table); what claybin has to get right is
+// This tests the MECHANISM mudbin owns. Which shapes matter is an embedder's
+// policy (see xibe's trust-handoff table); what mudbin has to get right is
 // the matching, and it has a sharp edge in both directions that this pins:
 //
 //   too loose  a substring test matches ".gitignore" for ".git". a rule that
@@ -17,10 +17,10 @@
 #include <array>
 #include <span>
 
-#include "claybin/policy/path_shape.hpp"
+#include "mudbin/policy/path_shape.hpp"
 
-using namespace clay;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::test;
 
 int main() {
     // -- basename ---------------------------------------------------------

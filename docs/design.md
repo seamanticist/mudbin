@@ -1,4 +1,4 @@
-# claybin design
+# mudbin design
 
 an authority compiler. it computes what a process may do and installs the
 mechanisms that enforce it. it owns no loop — see [jaal.md](jaal.md) for why
@@ -44,7 +44,7 @@ bubblewrap" cannot mean "mounts everywhere". what saves it is that a mount plan
 is a **free structure** — an ordered sequence whose only composition is
 concatenation — and a free structure is defined by its interpretations.
 
-claybin gives `MountPlan` two:
+mudbin gives `MountPlan` two:
 
     to_tree(plan)       a filesystem construction     linux only
     to_authority(plan)  an FsAuthority                everywhere
@@ -91,7 +91,7 @@ illegal states are unrepresentable, enforced by phantom phase tags:
     Plan                     POD. no pointers to heap. memcpy-safe across fork
 
 the chain ends at `Plan` on purpose. a `Plan` is a value you can apply as many
-times as you like; it does not own a process, so claybin never has to reap one.
+times as you like; it does not own a process, so mudbin never has to reap one.
 process ownership is the loop's job.
 
 builder methods are rvalue-qualified, so a draft threads linearly through the

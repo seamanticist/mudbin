@@ -1,7 +1,7 @@
-// claybin-run: a bubblewrap-compatible front end.
+// mudbin-run: a bubblewrap-compatible front end.
 //
 // the point is drop-in replacement: the same flags mean the same things, so an
-// existing --ro-bind/--proc/--dev invocation works unchanged. where claybin
+// existing --ro-bind/--proc/--dev invocation works unchanged. where mudbin
 // differs it is by being STRICTER, never looser:
 //
 //   - every bind also emits the matching landlock rule, so a path is checked by
@@ -23,11 +23,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
+using namespace mud;
 
 namespace {
 
@@ -159,7 +159,7 @@ bool write_all(int fd, const char* buf, std::size_t len) {
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: claybin-run [OPTIONS...] [--] COMMAND [ARGS...]\n"
+                 "usage: mudbin-run [OPTIONS...] [--] COMMAND [ARGS...]\n"
                  "\n"
                  "bubblewrap-compatible options:\n"
                  "  --ro-bind SRC DST      bind SRC at DST, read-only\n"
@@ -188,7 +188,7 @@ void usage() {
                  "  --share-net            keep the network namespace\n"
                  "  --size SIZE            size for the next --tmpfs\n"
                  "\n"
-                 "claybin additions:\n"
+                 "mudbin additions:\n"
                  "  --profile NAME         syscall profile: base|proc|fs|net|compiler|compiler-net\n"
                  "  --deny PATH            punch a landlock hole inside a bind\n"
                  "  --allow-port PORT      allow TCP connect to PORT only (landlock, abi4+)\n"
@@ -198,7 +198,7 @@ void usage() {
                  "  --cpu-percent N        cpu cap, 100 = one core (cgroup2 cpu.max)\n"
                  "  --audit                compile THESE flags, print the plan and guarantee\n"
                  "                         report, and exit without spawning. this is the tool\n"
-                 "                         for 'what will my sandbox actually do' -- claybin-audit\n"
+                 "                         for 'what will my sandbox actually do' -- mudbin-audit\n"
                  "                         reports host capabilities against a fixed example.\n"
                  "  --require LEVEL        fail unless every wall reaches LEVEL\n");
     std::fprintf(stderr,
@@ -221,7 +221,7 @@ int main(int argc, char** argv) {
     // parse loop below -- not in a pre-pass.
     //
     // a pre-pass used to expand every "--args FD" anywhere in argv, including
-    // after the command: `claybin-run ... -- tool --args 3` had fd 3 read and
+    // after the command: `mudbin-run ... -- tool --args 3` had fd 3 read and
     // closed in OUR process and its contents spliced into the GUEST's argv.
     // only the parse loop knows where the options end (values are consumed by
     // need(), so a value of "--" or "--args" is data, not syntax), so that is
@@ -266,14 +266,14 @@ int main(int argc, char** argv) {
     // two differ, so a short argument list could be read past its end.
     auto need = [&](int n, const char* what) -> bool {
         if (i + n >= eargc) {
-            std::fprintf(stderr, "claybin-run: %s needs %d argument(s)\n", what, n);
+            std::fprintf(stderr, "mudbin-run: %s needs %d argument(s)\n", what, n);
             return false;
         }
         // an option inside an --args file takes its values from the file.
         // bwrap parses the file on its own, so an option there cannot borrow
         // the next word of the real command line; neither may ours.
         if (i < args_file_end && i + n >= args_file_end) {
-            std::fprintf(stderr, "claybin-run: %s in an --args file needs %d argument(s) "
+            std::fprintf(stderr, "mudbin-run: %s in an --args file needs %d argument(s) "
                                  "from that file\n", what, n);
             return false;
         }
@@ -287,7 +287,7 @@ int main(int argc, char** argv) {
         // --size left pending at its end.
         if (i == args_file_end && args_file_end > 0 &&
             (next_perms != kNoPerms || next_size != 0)) {
-            std::fprintf(stderr, "claybin-run: --perms/--size at the end of an --args "
+            std::fprintf(stderr, "mudbin-run: --perms/--size at the end of an --args "
                                  "file has nothing to modify\n");
             return 1;
         }
@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
             std::strcmp(a, "--size") != 0 && std::strcmp(a, "--tmpfs") != 0 &&
             std::strcmp(a, "--dir") != 0 && std::strcmp(a, "--file") != 0 &&
             std::strcmp(a, "--bind-data") != 0 && std::strcmp(a, "--ro-bind-data") != 0) {
-            std::fprintf(stderr, "claybin-run: --perms must be followed by --tmpfs, --dir, "
+            std::fprintf(stderr, "mudbin-run: --perms must be followed by --tmpfs, --dir, "
                                  "--file, --bind-data or --ro-bind-data\n");
             return 1;
         }
@@ -307,7 +307,7 @@ int main(int argc, char** argv) {
         // (--perms may sit between them: `--size 1M --perms 0700 --tmpfs /t`.)
         if (next_size != 0 && std::strcmp(a, "--size") != 0 &&
             std::strcmp(a, "--perms") != 0 && std::strcmp(a, "--tmpfs") != 0) {
-            std::fprintf(stderr, "claybin-run: --size must be followed by --tmpfs\n");
+            std::fprintf(stderr, "mudbin-run: --size must be followed by --tmpfs\n");
             return 1;
         }
         // an --args file holds OPTIONS. a "--" or a command inside one used to
@@ -315,7 +315,7 @@ int main(int argc, char** argv) {
         // the real command line -- a --deny, a --memory -- silently became an
         // argument to the file's command instead of a restriction.
         if (i < args_file_end && (std::strcmp(a, "--") == 0 || a[0] != '-')) {
-            std::fprintf(stderr, "claybin-run: an --args file may contain only options, "
+            std::fprintf(stderr, "mudbin-run: an --args file may contain only options, "
                                  "not '%s'\n", a);
             return 1;
         }
@@ -372,7 +372,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--size") == 0) {
             if (!need(1, a)) return 1;
             if (next_size != 0) {
-                std::fprintf(stderr, "claybin-run: --size given twice for the same --tmpfs\n");
+                std::fprintf(stderr, "mudbin-run: --size given twice for the same --tmpfs\n");
                 return 1;
             }
             if (!parse_size(eargv[i + 1], next_size) || next_size == 0) {
@@ -380,7 +380,7 @@ int main(int argc, char** argv) {
                 // as "no --size pending" and give the tmpfs no limit at all.
                 next_size = 0;
                 std::fprintf(stderr,
-                             "claybin-run: --size: bad byte count '%s' "
+                             "mudbin-run: --size: bad byte count '%s' "
                              "(want a non-zero count, digits with an optional "
                              "K/M/G/T suffix)\n",
                              eargv[i + 1]);
@@ -392,7 +392,7 @@ int main(int argc, char** argv) {
             std::uint64_t bytes = 0;
             if (!parse_size(eargv[i + 1], bytes)) {
                 std::fprintf(stderr,
-                             "claybin-run: --memory: bad byte count '%s' "
+                             "mudbin-run: --memory: bad byte count '%s' "
                              "(want digits with an optional K/M/G/T suffix)\n",
                              eargv[i + 1]);
                 return 1;
@@ -405,7 +405,7 @@ int main(int argc, char** argv) {
             // dropped, and the number that made it so hard to spot.
             if (bytes < 1024 * 1024) {
                 std::fprintf(stderr,
-                             "claybin-run: --memory %s is %llu bytes; a cap "
+                             "mudbin-run: --memory %s is %llu bytes; a cap "
                              "under 1M kills the guest before it can run. "
                              "Did you mean %sM or %sG?\n",
                              eargv[i + 1], static_cast<unsigned long long>(bytes),
@@ -426,7 +426,7 @@ int main(int argc, char** argv) {
                 unsigned long long n = 0;
                 if (!parse_uint(eargv[i + 1], 10, 0xffffffffull, n) || n == 0) {
                     std::fprintf(stderr,
-                                 "claybin-run: --processes: want a positive "
+                                 "mudbin-run: --processes: want a positive "
                                  "count, got '%s'\n", eargv[i + 1]);
                     return 1;
                 }
@@ -445,7 +445,7 @@ int main(int argc, char** argv) {
                 unsigned long long pct = 0;
                 if (!parse_uint(eargv[i + 1], 10, 0xffffffffull, pct) || pct == 0) {
                     std::fprintf(stderr,
-                                 "claybin-run: --cpu-percent: want a positive "
+                                 "mudbin-run: --cpu-percent: want a positive "
                                  "percentage, got '%s'\n", eargv[i + 1]);
                     return 1;
                 }
@@ -488,12 +488,12 @@ int main(int argc, char** argv) {
             if (!need(1, a)) return 1;
             // bwrap's rules: octal, <= 07777, and only once per action.
             if (next_perms != kNoPerms) {
-                std::fprintf(stderr, "claybin-run: --perms given twice for the same "
+                std::fprintf(stderr, "mudbin-run: --perms given twice for the same "
                                      "action\n");
                 return 1;
             }
             if (!parse_mode(eargv[i + 1], next_perms)) {
-                std::fprintf(stderr, "claybin-run: --perms takes an octal mode <= 07777, "
+                std::fprintf(stderr, "mudbin-run: --perms takes an octal mode <= 07777, "
                                      "got '%s'\n", eargv[i + 1]);
                 return 1;
             }
@@ -501,12 +501,12 @@ int main(int argc, char** argv) {
             // for a file), so 0 cannot be expressed. refuse it rather than hand
             // the guest a readable file the caller asked to lock down.
             if (next_perms == 0) {
-                std::fprintf(stderr, "claybin-run: --perms 0 is not supported\n");
+                std::fprintf(stderr, "mudbin-run: --perms 0 is not supported\n");
                 return 1;
             }
             i += 1;
         } else if (std::strcmp(a, "--version") == 0) {
-            std::printf("claybin-run (claybin) 0.1.0\n");
+            std::printf("mudbin-run (mudbin) 0.1.0\n");
             return 0;
         } else if (std::strcmp(a, "--level-prefix") == 0) {
             // accepted and ignored: it only changes bwrap's own diagnostics.
@@ -528,12 +528,12 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--seccomp") == 0 ||
                    std::strcmp(a, "--add-seccomp-fd") == 0) {
             if (!need(1, a)) return 1;
-            // claybin compiles its own filter from a profile. accepting a
+            // mudbin compiles its own filter from a profile. accepting a
             // foreign BPF program is planned, but silently ignoring the flag
             // would mean running with OUR filter while the caller believes
             // theirs is in force -- the worst possible outcome.
             std::fprintf(stderr,
-                         "claybin-run: %s not supported. claybin compiles its own "
+                         "mudbin-run: %s not supported. mudbin compiles its own "
                          "seccomp filter; use --profile to choose one.\n", a);
             return 1;
         } else if (std::strcmp(a, "--bind-fd") == 0 ||
@@ -541,7 +541,7 @@ int main(int argc, char** argv) {
             if (!need(2, a)) return 1;
             int fd = -1;
             if (!parse_fd(eargv[i + 1], fd)) {
-                std::fprintf(stderr, "claybin-run: %s: invalid fd '%s'\n", a, eargv[i + 1]);
+                std::fprintf(stderr, "mudbin-run: %s: invalid fd '%s'\n", a, eargv[i + 1]);
                 return 1;
             }
             policy = std::move(policy).bind_fd(BorrowedFd{fd}, eargv[i + 2],
@@ -551,7 +551,7 @@ int main(int argc, char** argv) {
             if (!need(2, a)) return 1;
             int fd = -1;
             if (!parse_fd(eargv[i + 1], fd)) {
-                std::fprintf(stderr, "claybin-run: --file: invalid fd '%s'\n", eargv[i + 1]);
+                std::fprintf(stderr, "mudbin-run: --file: invalid fd '%s'\n", eargv[i + 1]);
                 return 1;
             }
             policy = std::move(policy).file_from_fd(BorrowedFd{fd}, eargv[i + 2],
@@ -564,7 +564,7 @@ int main(int argc, char** argv) {
             if (!need(2, a)) return 1;
             int fd = -1;
             if (!parse_fd(eargv[i + 1], fd)) {
-                std::fprintf(stderr, "claybin-run: %s: invalid fd '%s'\n", a, eargv[i + 1]);
+                std::fprintf(stderr, "mudbin-run: %s: invalid fd '%s'\n", a, eargv[i + 1]);
                 return 1;
             }
             // 0600 by default, as in bwrap. this was 0666, which the umask
@@ -581,7 +581,7 @@ int main(int argc, char** argv) {
             // 4294967295 is kUnsetId, (uid_t)-1, which no real id may be.
             unsigned long long id = 0;
             if (!parse_uint(eargv[i + 1], 10, kUnsetId - 1ull, id)) {
-                std::fprintf(stderr, "claybin-run: %s: invalid id '%s'\n", a, eargv[i + 1]);
+                std::fprintf(stderr, "mudbin-run: %s: invalid id '%s'\n", a, eargv[i + 1]);
                 return 1;
             }
             if (a[2] == 'u')
@@ -593,20 +593,20 @@ int main(int argc, char** argv) {
             if (!need(1, a)) return 1;
             if (strcasecmp_eq(eargv[i + 1], "ALL")) {
                 std::fprintf(stderr,
-                             "claybin-run: --cap-add ALL is refused. a sandbox holding every "
+                             "mudbin-run: --cap-add ALL is refused. a sandbox holding every "
                              "capability is not a sandbox.\n");
                 return 1;
             }
             int cap = cap_from_name(eargv[i + 1]);
             if (cap < 0) {
-                std::fprintf(stderr, "claybin-run: unknown capability '%s'\n", eargv[i + 1]);
+                std::fprintf(stderr, "mudbin-run: unknown capability '%s'\n", eargv[i + 1]);
                 return 1;
             }
             if (!Caps::of(cap).meet(forbidden_caps()).is_nothing()) {
                 // refuse rather than silently ignore: a caller who asked for
                 // CAP_SYS_ADMIN needs to know they are not getting it.
                 std::fprintf(stderr,
-                             "claybin-run: refusing to grant %.*s inside a sandbox\n",
+                             "mudbin-run: refusing to grant %.*s inside a sandbox\n",
                              static_cast<int>(cap_name(cap).size()), cap_name(cap).data());
                 return 1;
             }
@@ -619,7 +619,7 @@ int main(int argc, char** argv) {
             } else {
                 int cap = cap_from_name(eargv[i + 1]);
                 if (cap < 0) {
-                    std::fprintf(stderr, "claybin-run: unknown capability '%s'\n", eargv[i + 1]);
+                    std::fprintf(stderr, "mudbin-run: unknown capability '%s'\n", eargv[i + 1]);
                     return 1;
                 }
                 policy = std::move(policy).drop_cap(cap);
@@ -650,12 +650,12 @@ int main(int argc, char** argv) {
             // mode is still validated, so a typo is reported as a typo.
             std::uint32_t mode = 0;
             if (!parse_mode(eargv[i + 1], mode)) {
-                std::fprintf(stderr, "claybin-run: --chmod takes an octal mode <= 07777, "
+                std::fprintf(stderr, "mudbin-run: --chmod takes an octal mode <= 07777, "
                                      "got '%s'\n", eargv[i + 1]);
                 return 1;
             }
-            std::fprintf(stderr, "claybin-run: --chmod is not supported yet. bwrap applies "
-                                 "it inside the sandbox; claybin will not chmod the host.\n");
+            std::fprintf(stderr, "mudbin-run: --chmod is not supported yet. bwrap applies "
+                                 "it inside the sandbox; mudbin will not chmod the host.\n");
             return 1;
         } else if (std::strcmp(a, "--lock-file") == 0) {
             if (!need(1, a)) return 1;
@@ -666,19 +666,19 @@ int main(int argc, char** argv) {
             // created /app/x on the host (following any symlink there) and
             // locked a file the sandbox never saw, while the real one stayed
             // unlocked. the in-sandbox open needs a plan op; until then, refuse.
-            std::fprintf(stderr, "claybin-run: --lock-file is not supported yet. bwrap "
-                                 "locks a path inside the sandbox; claybin will not open "
+            std::fprintf(stderr, "mudbin-run: --lock-file is not supported yet. bwrap "
+                                 "locks a path inside the sandbox; mudbin will not open "
                                  "or create the host path of the same name.\n");
             return 1;
         } else if (std::strcmp(a, "--userns-block-fd") == 0) {
             if (!need(1, a)) return 1;
             // bwrap pauses AFTER writing --info-fd and before the guest runs,
             // so a supervisor can adjust the new user namespace (write uid maps,
-            // place the pid in a cgroup) first. claybin's guest is already
+            // place the pid in a cgroup) first. mudbin's guest is already
             // running by the time --info-fd is written, so it cannot offer that
             // pause -- and this used to be parsed and ignored, which let the
             // guest run before the setup the caller was waiting to do. refuse.
-            std::fprintf(stderr, "claybin-run: --userns-block-fd is not supported: the guest "
+            std::fprintf(stderr, "mudbin-run: --userns-block-fd is not supported: the guest "
                                  "would start before the caller's setup. use --block-fd.\n");
             return 1;
         } else if (std::strcmp(a, "--info-fd") == 0 || std::strcmp(a, "--json-status-fd") == 0 ||
@@ -688,7 +688,7 @@ int main(int argc, char** argv) {
             // was written to, or the block read from, the wrong descriptor.
             int fd = -1;
             if (!parse_fd(eargv[i + 1], fd)) {
-                std::fprintf(stderr, "claybin-run: %s: invalid fd '%s'\n", a, eargv[i + 1]);
+                std::fprintf(stderr, "mudbin-run: %s: invalid fd '%s'\n", a, eargv[i + 1]);
                 return 1;
             }
             int* slot = std::strcmp(a, "--info-fd") == 0          ? &info_fd
@@ -700,11 +700,11 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--userns") == 0 || std::strcmp(a, "--userns2") == 0 ||
                    std::strcmp(a, "--pidns") == 0) {
             if (!need(1, a)) return 1;
-            // joining an EXISTING namespace by fd. claybin creates its own, and
+            // joining an EXISTING namespace by fd. mudbin creates its own, and
             // joining one it did not build means it cannot describe what the
             // guarantees are -- the whole report would be a guess. refuse.
             std::fprintf(stderr,
-                         "claybin-run: %s not supported. claybin creates its own namespaces "
+                         "mudbin-run: %s not supported. mudbin creates its own namespaces "
                          "so it can report what they actually enforce; joining one it did not "
                          "build would make the guarantee report a guess.\n", a);
             return 1;
@@ -718,13 +718,13 @@ int main(int argc, char** argv) {
             // like bwrap: a bad fd is an error, a failed read is an error, and
             // an --args file may not itself contain --args.
             if (i < args_file_end) {
-                std::fprintf(stderr, "claybin-run: --args is not supported inside an "
+                std::fprintf(stderr, "mudbin-run: --args is not supported inside an "
                                      "--args file\n");
                 return 1;
             }
             int fd = -1;
             if (!parse_fd(eargv[i + 1], fd)) {
-                std::fprintf(stderr, "claybin-run: --args: invalid fd '%s'\n", eargv[i + 1]);
+                std::fprintf(stderr, "mudbin-run: --args: invalid fd '%s'\n", eargv[i + 1]);
                 return 1;
             }
             std::string blob;
@@ -733,7 +733,7 @@ int main(int argc, char** argv) {
                 ssize_t n = ::read(fd, rb, sizeof rb);
                 if (n < 0 && errno == EINTR) continue;
                 if (n < 0) {
-                    std::fprintf(stderr, "claybin-run: --args %d: %s\n", fd,
+                    std::fprintf(stderr, "mudbin-run: --args %d: %s\n", fd,
                                  std::strerror(errno));
                     return 1;
                 }
@@ -763,7 +763,7 @@ int main(int argc, char** argv) {
             i -= 1;
         } else if (std::strcmp(a, "--allow-port") == 0) {
             if (!need(1, a)) return 1;
-            // a claybin addition with no bubblewrap equivalent: grant TCP connect
+            // a mudbin addition with no bubblewrap equivalent: grant TCP connect
             // to ONE port and let landlock enforce it. bwrap's --share-net is
             // all-or-nothing because a network namespace is all-or-nothing;
             // landlock (abi 4+) mediates per port, so this is a genuinely finer
@@ -774,13 +774,13 @@ int main(int argc, char** argv) {
             // became 0 -- a grant on a port nobody typed.
             unsigned long long port = 0;
             if (!parse_uint(eargv[i + 1], 10, 65535ull, port)) {
-                std::fprintf(stderr, "claybin-run: --allow-port: invalid port '%s'\n",
+                std::fprintf(stderr, "mudbin-run: --allow-port: invalid port '%s'\n",
                              eargv[i + 1]);
                 return 1;
             }
             if (port == 0) {
                 std::fprintf(stderr,
-                             "claybin-run: --allow-port 0 means 'any port', which landlock "
+                             "mudbin-run: --allow-port 0 means 'any port', which landlock "
                              "cannot enforce. use --share-net if that is what you want.\n");
                 return 1;
             }
@@ -790,12 +790,12 @@ int main(int argc, char** argv) {
             if (!need(1, a)) return 1;
             unsigned long long port = 0;
             if (!parse_uint(eargv[i + 1], 10, 65535ull, port)) {
-                std::fprintf(stderr, "claybin-run: --allow-bind-port: invalid port '%s'\n",
+                std::fprintf(stderr, "mudbin-run: --allow-bind-port: invalid port '%s'\n",
                              eargv[i + 1]);
                 return 1;
             }
             if (port == 0) {
-                std::fprintf(stderr, "claybin-run: --allow-bind-port 0 is not enforceable\n");
+                std::fprintf(stderr, "mudbin-run: --allow-bind-port 0 is not enforceable\n");
                 return 1;
             }
             policy = std::move(policy).bind_port(static_cast<std::uint16_t>(port));
@@ -823,7 +823,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--overlay") == 0) {
             if (!need(3, a)) return 1;
             if (overlay_srcs.empty()) {
-                std::fprintf(stderr, "claybin-run: --overlay requires at least one "
+                std::fprintf(stderr, "mudbin-run: --overlay requires at least one "
                                      "--overlay-src\n");
                 return 1;
             }
@@ -834,7 +834,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--tmp-overlay") == 0) {
             if (!need(1, a)) return 1;
             if (overlay_srcs.empty()) {
-                std::fprintf(stderr, "claybin-run: --tmp-overlay requires at least one "
+                std::fprintf(stderr, "mudbin-run: --tmp-overlay requires at least one "
                                      "--overlay-src\n");
                 return 1;
             }
@@ -844,7 +844,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(a, "--ro-overlay") == 0) {
             if (!need(1, a)) return 1;
             if (overlay_srcs.size() < 2) {
-                std::fprintf(stderr, "claybin-run: --ro-overlay requires at least two "
+                std::fprintf(stderr, "mudbin-run: --ro-overlay requires at least two "
                                      "--overlay-src\n");
                 return 1;
             }
@@ -880,34 +880,34 @@ int main(int argc, char** argv) {
             else if (std::strcmp(l, "advisory") == 0)
                 require_level = Enforcement::advisory;
             else {
-                std::fprintf(stderr, "claybin-run: --require: unknown level '%s' "
+                std::fprintf(stderr, "mudbin-run: --require: unknown level '%s' "
                                      "(want strong, partial or advisory)\n", l);
                 return 1;
             }
             i += 1;
         } else if (std::strcmp(a, "--not-a-security-boundary") == 0) {
             std::fprintf(stderr,
-                         "claybin-run: refusing --not-a-security-boundary. a sandbox that "
+                         "mudbin-run: refusing --not-a-security-boundary. a sandbox that "
                          "continues after a wall fails is not a sandbox.\n");
             return 1;
         } else {
-            std::fprintf(stderr, "claybin-run: unknown option %s\n", a);
+            std::fprintf(stderr, "mudbin-run: unknown option %s\n", a);
             return 1;
         }
     }
 
     if (!audit_only && i >= eargc) {
-        std::fprintf(stderr, "claybin-run: no command given\n");
+        std::fprintf(stderr, "mudbin-run: no command given\n");
         return 1;
     }
     // a --perms (or --size) that nothing consumed is a mistake, not a no-op.
     if (next_perms != kNoPerms) {
-        std::fprintf(stderr, "claybin-run: --perms must be followed by --tmpfs, --dir, "
+        std::fprintf(stderr, "mudbin-run: --perms must be followed by --tmpfs, --dir, "
                              "--file, --bind-data or --ro-bind-data\n");
         return 1;
     }
     if (next_size != 0) {
-        std::fprintf(stderr, "claybin-run: --size must be followed by --tmpfs\n");
+        std::fprintf(stderr, "mudbin-run: --size must be followed by --tmpfs\n");
         return 1;
     }
 
@@ -930,7 +930,7 @@ int main(int argc, char** argv) {
     else if (std::strcmp(profile_name, "supervisor") == 0)
         sys = profiles::supervisor();
     else {
-        std::fprintf(stderr, "claybin-run: --profile: unknown profile '%s' "
+        std::fprintf(stderr, "mudbin-run: --profile: unknown profile '%s' "
                              "(want base, proc, fs, net, compiler or compiler-net)\n",
                      profile_name);
         return 1;
@@ -958,7 +958,7 @@ int main(int argc, char** argv) {
     auto sealed = std::move(policy).seal();
     auto compiled = compile(sealed, probe_host());
     if (!compiled) {
-        std::fprintf(stderr, "claybin-run: %s (%.*s)\n",
+        std::fprintf(stderr, "mudbin-run: %s (%.*s)\n",
                      to_string(compiled.error().code).data(),
                      static_cast<int>(compiled.error().mechanism.size()),
                      compiled.error().mechanism.data());
@@ -967,7 +967,7 @@ int main(int argc, char** argv) {
 
     if (disable_nested_userns &&
         compiled->guarantees.strength(CapId::syscall_filter) < Enforcement::strong) {
-        std::fprintf(stderr, "claybin-run: --disable-userns needs a seccomp filter to "
+        std::fprintf(stderr, "mudbin-run: --disable-userns needs a seccomp filter to "
                              "enforce it, and this host cannot install one\n");
         return 1;
     }
@@ -993,7 +993,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!ok) {
-            std::fprintf(stderr, "claybin-run: host cannot enforce %.*s at %s\n",
+            std::fprintf(stderr, "mudbin-run: host cannot enforce %.*s at %s\n",
                          static_cast<int>(ok.error().mechanism.size()),
                          ok.error().mechanism.data(), to_string(require_level));
             return 1;
@@ -1078,7 +1078,7 @@ int main(int argc, char** argv) {
     // execs, so the limits cover the target program's very first instruction.
     auto sp = spawn_in(compiled->plan, cmd, compiled->cgroup);
     if (!sp) {
-        std::fprintf(stderr, "claybin-run: failed to start: %s (%.*s) errno=%d\n",
+        std::fprintf(stderr, "mudbin-run: failed to start: %s (%.*s) errno=%d\n",
                      to_string(sp.error().code).data(),
                      static_cast<int>(sp.error().mechanism.size()), sp.error().mechanism.data(),
                      sp.error().sys_errno);
@@ -1107,7 +1107,7 @@ int main(int argc, char** argv) {
                                     sp->pid, mnt_ns)
                     : std::snprintf(buf, sizeof buf, "{\n    \"child-pid\": %d\n}\n", sp->pid);
         if (!write_all(info_fd, buf, static_cast<std::size_t>(n)))
-            std::fprintf(stderr, "claybin-run: --info-fd %d: %s\n", info_fd,
+            std::fprintf(stderr, "mudbin-run: --info-fd %d: %s\n", info_fd,
                          std::strerror(errno));
         ::close(info_fd);
     }
@@ -1118,7 +1118,7 @@ int main(int argc, char** argv) {
                                        sp->pid, mnt_ns)
                        : std::snprintf(buf, sizeof buf, "{ \"child-pid\": %d }\n", sp->pid);
         if (!write_all(json_fd, buf, static_cast<std::size_t>(n)))
-            std::fprintf(stderr, "claybin-run: --json-status-fd %d: %s\n", json_fd,
+            std::fprintf(stderr, "mudbin-run: --json-status-fd %d: %s\n", json_fd,
                          std::strerror(errno));
     }
 
@@ -1128,7 +1128,7 @@ int main(int argc, char** argv) {
     (void)sync_fd;
 
     int status = 0;
-    // retry on EINTR and check the result. claybin-run installs no signal
+    // retry on EINTR and check the result. mudbin-run installs no signal
     // handlers today, so this is defensive -- but an unchecked -1 here would
     // report exit 0, success, for a guest that is still running.
     pid_t waited;
@@ -1136,7 +1136,7 @@ int main(int argc, char** argv) {
         waited = ::waitpid(sp->pid, &status, 0);
     } while (waited < 0 && errno == EINTR);
     if (waited < 0) {
-        std::fprintf(stderr, "claybin-run: waitpid: %s\n", std::strerror(errno));
+        std::fprintf(stderr, "mudbin-run: waitpid: %s\n", std::strerror(errno));
         return 1;
     }
     if (sp->pidfd >= 0) ::close(sp->pidfd);
@@ -1146,7 +1146,7 @@ int main(int argc, char** argv) {
         int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         int n = std::snprintf(buf, sizeof buf, "{ \"exit-code\": %d }\n", code);
         if (!write_all(json_fd, buf, static_cast<std::size_t>(n)))
-            std::fprintf(stderr, "claybin-run: --json-status-fd %d: %s\n", json_fd,
+            std::fprintf(stderr, "mudbin-run: --json-status-fd %d: %s\n", json_fd,
                          std::strerror(errno));
         ::close(json_fd);
     }

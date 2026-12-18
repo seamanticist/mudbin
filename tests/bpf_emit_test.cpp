@@ -5,14 +5,14 @@
 
 #include "harness.hpp"
 
-#include "claybin/bpf/emit.hpp"
-#include "claybin/policy/profiles.hpp"
-#include "claybin/policy/profiles_i386.hpp"
-#include "claybin/policy/policy.hpp"
+#include "mudbin/bpf/emit.hpp"
+#include "mudbin/policy/profiles.hpp"
+#include "mudbin/policy/profiles_i386.hpp"
+#include "mudbin/policy/policy.hpp"
 
-using namespace clay;
-using namespace clay::bpf;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::bpf;
+using namespace mud::test;
 
 namespace {
 
@@ -470,7 +470,7 @@ int main() {
     // that also requires the high half to be zero sees a value matching nothing
     // and waves it through.
     //
-    // this was a live bug in claybin's own TIOCSTI rule, confirmed against the
+    // this was a live bug in mudbin's own TIOCSTI rule, confirmed against the
     // kernel before the fix: a both-halves rule denied 0x5413 and allowed
     // 0xdeadbeef00005413, which the kernel then executed as TIOCGWINSZ.
     {

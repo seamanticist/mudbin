@@ -16,7 +16,7 @@ set -e
 
 DUMP="${1:-}"
 if [ -z "$DUMP" ] || [ ! -x "$DUMP" ]; then
-    echo "skip aarch64_audit: no dump binary (pass \$<TARGET_FILE:clay_dump_aarch64>)"
+    echo "skip aarch64_audit: no dump binary (pass \$<TARGET_FILE:mud_dump_aarch64>)"
     exit 0
 fi
 HDR=/usr/include/asm-generic/unistd.h
@@ -25,9 +25,9 @@ if [ ! -r "$HDR" ]; then
     exit 0
 fi
 
-"$DUMP" > /tmp/clay-armdump.$$ || { echo "FAIL aarch64_audit: dump failed"; exit 1; }
+"$DUMP" > /tmp/mud-armdump.$$ || { echo "FAIL aarch64_audit: dump failed"; exit 1; }
 
-python3 - "$HDR" /tmp/clay-armdump.$$ <<'PY'
+python3 - "$HDR" /tmp/mud-armdump.$$ <<'PY'
 import re, sys, collections
 
 hdr, dump = sys.argv[1], sys.argv[2]
@@ -102,5 +102,5 @@ print(f"ok aarch64_audit ({len(rows)} profiles, {allows} allow / {kills} kill "
       f"entries cross-checked against the kernel header)")
 PY
 rc=$?
-rm -f /tmp/clay-armdump.$$
+rm -f /tmp/mud-armdump.$$
 exit $rc

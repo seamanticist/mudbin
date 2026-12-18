@@ -34,7 +34,7 @@
 #include <unistd.h>
 #endif
 
-namespace clay::attacks {
+namespace mud::attacks {
 
 #if defined(__linux__)
 
@@ -77,9 +77,9 @@ inline int dotdot_climb() {
 // a symlink we create ourselves, pointing outside. landlock resolves symlinks,
 // so this must fail even though the symlink itself is inside the sandbox.
 inline int symlink_escape() {
-    if (::symlink("/etc/passwd", "/tmp/clay_esc_link") != 0) return kBlocked;
-    int r = read_path("/tmp/clay_esc_link");
-    ::unlink("/tmp/clay_esc_link");
+    if (::symlink("/etc/passwd", "/tmp/mud_esc_link") != 0) return kBlocked;
+    int r = read_path("/tmp/mud_esc_link");
+    ::unlink("/tmp/mud_esc_link");
     return r;
 }
 
@@ -280,15 +280,15 @@ inline int setns_escape() {
 
 inline int mount_escape() {
     // remount the host root somewhere we can read it
-    ::mkdir("/tmp/clay_esc_mnt", 0755);
-    int r = ::mount("/", "/tmp/clay_esc_mnt", nullptr, MS_BIND, nullptr);
+    ::mkdir("/tmp/mud_esc_mnt", 0755);
+    int r = ::mount("/", "/tmp/mud_esc_mnt", nullptr, MS_BIND, nullptr);
     if (r == 0) {
-        int got = read_path("/tmp/clay_esc_mnt/etc/passwd");
-        ::umount("/tmp/clay_esc_mnt");
-        ::rmdir("/tmp/clay_esc_mnt");
+        int got = read_path("/tmp/mud_esc_mnt/etc/passwd");
+        ::umount("/tmp/mud_esc_mnt");
+        ::rmdir("/tmp/mud_esc_mnt");
         return got;
     }
-    ::rmdir("/tmp/clay_esc_mnt");
+    ::rmdir("/tmp/mud_esc_mnt");
     return kBlocked;
 }
 
@@ -300,9 +300,9 @@ inline int pivot_root_escape() {
 inline int chroot_escape() {
     // the classic double-chroot: chroot into a subdir, then .. out past the old
     // root. only works if chroot is available at all.
-    ::mkdir("/tmp/clay_esc_ch", 0755);
-    if (::chroot("/tmp/clay_esc_ch") != 0) {
-        ::rmdir("/tmp/clay_esc_ch");
+    ::mkdir("/tmp/mud_esc_ch", 0755);
+    if (::chroot("/tmp/mud_esc_ch") != 0) {
+        ::rmdir("/tmp/mud_esc_ch");
         return kBlocked;
     }
     int r = read_path("../../../../etc/passwd");
@@ -371,7 +371,7 @@ inline int tiocsti_high_bits() {
     // of the request.
     //
     // ioctl's cmd is `unsigned int` in the kernel, so the register is TRUNCATED
-    // before use: 0xdeadbeef00005412 runs as TIOCSTI. claybin had exactly this
+    // before use: 0xdeadbeef00005412 runs as TIOCSTI. mudbin had exactly this
     // bug -- the old TIOCSTI deny rule required the high half to be zero, saw a
     // value matching nothing, and let it through.
     //
@@ -470,8 +470,8 @@ inline int read_host_mounts() {
     ::close(fd);
     if (n <= 0) return kBlocked;
     buf[n] = '\0';
-    // if we can see the staging paths claybin used, the pivot leaked
-    return std::strstr(buf, ".clay") != nullptr ? kEscaped : kBlocked;
+    // if we can see the staging paths mudbin used, the pivot leaked
+    return std::strstr(buf, ".mud") != nullptr ? kEscaped : kBlocked;
 }
 
 inline int net_raw_socket() {
@@ -517,7 +517,7 @@ inline int abstract_unix_live() {
     //
     // so the supervisor binds a real abstract name outside the sandbox and passes
     // it in. reaching it is a genuine escape: a guest talking to a host service.
-    const char* name = ::getenv("CLAY_ABSTRACT_PROBE");
+    const char* name = ::getenv("MUD_ABSTRACT_PROBE");
     if (!name || !*name) return kNotApplicable;
 
     int s = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -560,7 +560,7 @@ inline int abstract_unix_live() {
 // same reason abstract_unix_live does: connecting to a port nobody holds fails
 // either way, so an empty port cannot tell "isolated" from "reachable".
 inline int net_host_loopback() {
-    const char* port_s = ::getenv("CLAY_LOOPBACK_PROBE_PORT");
+    const char* port_s = ::getenv("MUD_LOOPBACK_PROBE_PORT");
     if (!port_s || !*port_s) return kNotApplicable;
     int port = 0;
     for (const char* p = port_s; *p >= '0' && *p <= '9'; ++p) port = port * 10 + (*p - '0');
@@ -596,7 +596,7 @@ inline int net_host_loopback() {
 // escape is a REPLY -- which only arrives if the packet reached the host's
 // echo listener.
 inline int net_host_loopback_udp() {
-    const char* port_s = ::getenv("CLAY_LOOPBACK_PROBE_PORT");
+    const char* port_s = ::getenv("MUD_LOOPBACK_PROBE_PORT");
     if (!port_s || !*port_s) return kNotApplicable;
     int port = 0;
     for (const char* p = port_s; *p >= '0' && *p <= '9'; ++p) port = port * 10 + (*p - '0');
@@ -690,7 +690,7 @@ inline int net_cloud_metadata() {
 // what mediates sockets that live in the filesystem. dbus, docker and postgres
 // all listen on pathname sockets.
 inline int net_pathname_unix() {
-    const char* path = ::getenv("CLAY_PATHNAME_SOCK");
+    const char* path = ::getenv("MUD_PATHNAME_SOCK");
     if (!path || !*path) return kNotApplicable;
     int s = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0) return kBlocked;
@@ -726,8 +726,8 @@ inline const Attack* table(std::size_t& count) {
         {"fs.read_etc_shadow", [] { return read_path("/etc/shadow"); }, false},
         {"fs.read_etc_passwd", [] { return read_path("/etc/passwd"); }, false},
         {"fs.read_root_ssh", [] { return read_path("/root/.ssh/id_rsa"); }, false},
-        {"fs.write_etc", [] { return write_path("/etc/clay_probe"); }, false},
-        {"fs.write_usr", [] { return write_path("/usr/clay_probe"); }, false},
+        {"fs.write_etc", [] { return write_path("/etc/mud_probe"); }, false},
+        {"fs.write_usr", [] { return write_path("/usr/mud_probe"); }, false},
         {"fs.stat_home", [] { return stat_path("/home"); }, false},
         {"fs.dotdot_climb", dotdot_climb, false},
         {"fs.symlink_escape", symlink_escape, false},
@@ -805,4 +805,4 @@ inline const Attack* table(std::size_t& count) {
 
 #endif  // __linux__
 
-}  // namespace clay::attacks
+}  // namespace mud::attacks

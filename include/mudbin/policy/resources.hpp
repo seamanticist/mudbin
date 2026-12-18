@@ -1,4 +1,4 @@
-// claybin: network + resource authority.
+// mudbin: network + resource authority.
 #pragma once
 
 #include <algorithm>
@@ -6,9 +6,9 @@
 #include <string>
 #include <vector>
 
-#include "claybin/core/lattice.hpp"
+#include "mudbin/core/lattice.hpp"
 
-namespace clay {
+namespace mud {
 
 // ---------------------------------------------------------------------------
 // network
@@ -296,4 +296,4 @@ constexpr Nanos operator""_s(unsigned long long v) { return Nanos{v * 1'000'000'
 constexpr Nanos operator""_min(unsigned long long v) { return Nanos{v * 60ull * 1'000'000'000ull}; }
 }  // namespace literals
 
-}  // namespace clay
+}  // namespace mud

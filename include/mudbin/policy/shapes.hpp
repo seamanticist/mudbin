@@ -1,4 +1,4 @@
-// claybin: ready-made sandbox shapes.
+// mudbin: ready-made sandbox shapes.
 //
 // these are the answer to "what does cross-platform actually buy me". each one
 // is written so its mount plan is same-path only, which means its authority
@@ -9,15 +9,15 @@
 // construction and the type system cannot tell you that -- only fidelity() can.
 #pragma once
 
-#include "claybin/policy/policy.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/policy/policy.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-namespace clay::shapes {
+namespace mud::shapes {
 
-using namespace clay::literals;
+using namespace mud::literals;
 
 // ---------------------------------------------------------------------------
-// portable shapes: Fidelity::exact, so these work everywhere claybin has a
+// portable shapes: Fidelity::exact, so these work everywhere mudbin has a
 // backend, with the same meaning.
 // ---------------------------------------------------------------------------
 
@@ -97,4 +97,4 @@ inline Policy<Draft> app_container(std::string app_dir, std::string data_dir) {
         .processes(256);
 }
 
-}  // namespace clay::shapes
+}  // namespace mud::shapes

@@ -1,4 +1,4 @@
-// claybin: classic-BPF emitter for seccomp.
+// mudbin: classic-BPF emitter for seccomp.
 //
 // why not libseccomp: it emits a linear chain of compares, so a guest syscall
 // walks O(n) instructions on *every* syscall it makes. with ~400 allowed
@@ -22,10 +22,10 @@
 #include <optional>
 #include <vector>
 
-#include "claybin/core/error.hpp"
-#include "claybin/policy/syscalls.hpp"
+#include "mudbin/core/error.hpp"
+#include "mudbin/policy/syscalls.hpp"
 
-namespace clay::bpf {
+namespace mud::bpf {
 
 // classic BPF instruction, layout-identical to struct sock_filter. we define it
 // ourselves so this header does not drag in linux/filter.h.
@@ -152,4 +152,4 @@ std::uint32_t evaluate(const Program& prog, std::uint32_t nr, std::uint32_t arch
 std::uint32_t evaluate_with_args(const Program& prog, std::uint32_t nr, std::uint32_t arch,
                                  const std::uint64_t* args);
 
-}  // namespace clay::bpf
+}  // namespace mud::bpf

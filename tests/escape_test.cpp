@@ -18,13 +18,13 @@
 #include <unistd.h>
 #endif
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 #if defined(__linux__)
 
@@ -59,7 +59,7 @@ int run_attack(const char* name) {
         std::snprintf(buf, sizeof buf, "%s/.ssh/id_rsa", home);
         return attack_read(buf);
     }
-    if (std::strcmp(name, "write_tmp") == 0) return attack_write("/tmp/clay_escape_probe");
+    if (std::strcmp(name, "write_tmp") == 0) return attack_write("/tmp/mud_escape_probe");
     if (std::strcmp(name, "read_workspace") == 0) return attack_read("/usr/lib/os-release");
     if (std::strcmp(name, "ptrace") == 0) {
         // killed by seccomp if the filter works

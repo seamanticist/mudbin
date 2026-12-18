@@ -1,4 +1,4 @@
-#include "claybin/plan/spawn.hpp"
+#include "mudbin/plan/spawn.hpp"
 
 
 #include <string_view>
@@ -25,7 +25,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-namespace clay {
+namespace mud {
 
 Result<Spawned> spawn(const Plan& plan, const Command& cmd) {
     return spawn_in(plan, cmd, cgroup::Group{});
@@ -35,7 +35,7 @@ namespace {
 
 // Error::mechanism is a string_view onto a static string. A failure reported
 // by the child arrives as bytes in a buffer, so map it back to the literal it
-// was made from (every mechanism claybin names is one). Unknown bytes give a
+// was made from (every mechanism mudbin names is one). Unknown bytes give a
 // generic name rather than a view into a buffer that is about to go away.
 std::string_view static_mechanism(const char* got) noexcept {
     static constexpr std::string_view kNames[] = {
@@ -894,5 +894,5 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
     return Spawned{static_cast<int>(pid), pidfd, -1, proxy_fd, proxy_port, proxy_netns_ino};
 }
 
-}  // namespace clay
+}  // namespace mud
 

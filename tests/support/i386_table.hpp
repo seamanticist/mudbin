@@ -1,11 +1,11 @@
 // Keep asm/unistd_32.h isolated from syscall_table_test's native SYS_* macros.
 #pragma once
 #include "harness.hpp"
-#include "claybin/policy/profiles_i386.hpp"
+#include "mudbin/policy/profiles_i386.hpp"
 
 #if defined(__linux__) && defined(__x86_64__) && __has_include(<asm/unistd_32.h>)
 #include <asm/unistd_32.h>
-namespace clay::test {
+namespace mud::test {
 inline void check_i386_table() {
     struct Entry { SysNr nr; SysNr kernel; };
 #define I386(name, nr) Entry{nr, __NR_##name}
@@ -106,9 +106,9 @@ inline void check_i386_table() {
         for (const auto& r : p.arg_allow_sets()) CHECK(reviewed(r.nr));
     }
 }
-} // namespace clay::test
+} // namespace mud::test
 #else
-namespace clay::test {
+namespace mud::test {
 inline void check_i386_table() {
     std::fprintf(stderr, "skip i386 kernel table: asm/unistd_32.h unavailable\n");
 }

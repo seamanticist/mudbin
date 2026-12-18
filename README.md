@@ -1,4 +1,8 @@
-# claybin
+# mudbin
+
+the sandbox for [jibe](https://github.com/seamanticist/jibe): a Linux-only fork of
+[claybin](https://github.com/xibe-ai/claybin) at 87482cd. it requires landlock
+abi 11 (kernel 7.3) or newer.
 
 a drop-in replacement for [bubblewrap](https://github.com/containers/bubblewrap),
 and the authority compiler underneath it.
@@ -10,7 +14,7 @@ and the authority compiler underneath it.
 bwrap        --unshare-all --ro-bind /usr /usr \
              --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /bin \
              --proc /proc --dev /dev --tmpfs /tmp --chdir / -- /bin/ls /
-claybin-run  --unshare-all --ro-bind /usr /usr \
+mudbin-run  --unshare-all --ro-bind /usr /usr \
              --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /bin \
              --proc /proc --dev /dev --tmpfs /tmp --chdir / -- /bin/ls /
 ```
@@ -19,7 +23,7 @@ claybin-run  --unshare-all --ro-bind /usr /usr \
 `/lib` and `/lib64` from the host instead of symlinking them.)
 
 the difference is what happens underneath. bubblewrap gives you a mount
-namespace; claybin gives you a mount namespace **and** a landlock ruleset **and**
+namespace; mudbin gives you a mount namespace **and** a landlock ruleset **and**
 a seccomp filter compiled from the same description, plus a report of exactly
 which walls the host could actually build.
 
@@ -31,7 +35,7 @@ that job belongs to [jaal](https://github.com/xibe-ai/jaal) — see
 
 > **Status: early — read this before using it for anything that matters.**
 >
-> claybin is days old. what follows is the honest state, not a pitch.
+> mudbin is days old. what follows is the honest state, not a pitch.
 >
 > **works and is tested.** the mount model, landlock (including abi 6 scoping),
 > seccomp with argument filtering, cgroup2 memory/pids/cpu limits, the policy
@@ -47,7 +51,7 @@ that job belongs to [jaal](https://github.com/xibe-ai/jaal) — see
 > same thing. only two linux kernels have ever run this (6.8 and 7.2).
 >
 > **known open.** `bind_fd` has a TOCTOU window between resolving the descriptor
-> and mounting its path. it is not closable from inside claybin — both
+> and mounting its path. it is not closable from inside mudbin — both
 > path-free bind routes are scoped to the mount namespace the fd came from, and
 > the kernel rules are pinned in `mount_test` so a future relaxation is
 > noticed. bubblewrap has the same window.
@@ -64,17 +68,17 @@ that job belongs to [jaal](https://github.com/xibe-ai/jaal) — see
 >
 > if you want a sandbox in production today, use
 > [bubblewrap](https://github.com/containers/bubblewrap). it is a decade old,
-> audited, and runs under every flatpak on earth. use claybin if you want the
+> audited, and runs under every flatpak on earth. use mudbin if you want the
 > stronger seccomp and landlock story, can tolerate finding bugs, and are
 > willing to report them.
 
 ## the library underneath
 
 ```cpp
-#include <claybin/policy/policy.hpp>
+#include <mudbin/policy/policy.hpp>
 
-using namespace clay;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::literals;
 
 auto policy = Policy<Draft>{}
     .ro_bind("/usr", "/usr")        // build a tree, bubblewrap-style
@@ -99,7 +103,7 @@ auto ok = compiled->require(Enforcement::strong, {CapId::fs_read, CapId::syscall
 - **proof-carrying.** `Witness<Cap>` can only be minted by the backend that
   installed the mechanism. no backend is allowed to pretend.
 - **it refuses rather than degrades.** bubblewrap has
-  `--not-a-security-boundary`; claybin fails instead.
+  `--not-a-security-boundary`; mudbin fails instead.
 - **fast by phase split.** all thinking happens ahead of the fork and compiles
   into a POD plan. the post-fork path is raw syscalls, zero allocation,
   async-signal-safe.

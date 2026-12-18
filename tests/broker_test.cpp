@@ -1,6 +1,6 @@
 // seccomp user-notification brokering, end to end.
 //
-// this is the test that decides whether claybin is a capability system or just a
+// this is the test that decides whether mudbin is a capability system or just a
 // filter. a filter says "socket() yes or no". a broker says "you may have a
 // socket, and I decided that at runtime after looking at the arguments" -- and
 // that is the difference between a policy and a capability.
@@ -23,14 +23,14 @@
 #include <unistd.h>
 #endif
 
-#include "claybin/broker/notify.hpp"
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/shapes.hpp"
+#include "mudbin/broker/notify.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/shapes.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 #if defined(__linux__)
 namespace {

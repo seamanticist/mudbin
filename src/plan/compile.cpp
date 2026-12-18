@@ -1,4 +1,4 @@
-#include "claybin/plan/compile.hpp"
+#include "mudbin/plan/compile.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -11,9 +11,9 @@
 #include <dirent.h>
 #include <unistd.h>
 
-#include "claybin/bpf/emit.hpp"
+#include "mudbin/bpf/emit.hpp"
 
-namespace clay {
+namespace mud {
 namespace {
 
 // the names in a directory, excluding "." and "..", or nullopt when it cannot
@@ -168,7 +168,7 @@ constexpr std::uint64_t kMsSilent = 1ull << 15;
 // our own flag, well above the kernel's range. marks a mount that may fail
 // without failing the sandbox: a device node that does not exist on this host,
 // or a --bind-try source. apply() strips it before the syscall.
-constexpr std::uint64_t kClayMountOptional = 1ull << 56;
+constexpr std::uint64_t kMudMountOptional = 1ull << 56;
 
 // where the new root is assembled before we pivot into it.
 //
@@ -176,13 +176,13 @@ constexpr std::uint64_t kClayMountOptional = 1ull << 56;
 // subdirectory inside it. pivoting to the SUBDIRECTORY rather than the base
 // means a caller who binds something over / (or over the base path itself)
 // cannot break our access to the old root mid-setup.
-constexpr const char* kStageBase = "/tmp/.clay";
-constexpr const char* kNewRoot = "/tmp/.clay/newroot";
-constexpr const char* kOldRoot = "/tmp/.clay/oldroot";
+constexpr const char* kStageBase = "/tmp/.mud";
+constexpr const char* kNewRoot = "/tmp/.mud/newroot";
+constexpr const char* kOldRoot = "/tmp/.mud/oldroot";
 // an empty mode-0444 file we bind over procfs entries that must not be WRITABLE.
 // /dev/null will not do: a bind of it accepts writes, and remounting a device
 // bind read-only is EPERM.
-constexpr const char* kRoMaskFile = "/tmp/.clay/ro-mask";
+constexpr const char* kRoMaskFile = "/tmp/.mud/ro-mask";
 
 }  // namespace
 
@@ -224,7 +224,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     // and the op was emitted even when every other flag had been correctly
     // dropped -- turning "degrade to landlock+seccomp" into
     // "spawn failed: unshare (errno 1)" on exactly the locked-down hosts
-    // claybin exists to serve.
+    // mudbin exists to serve.
     std::uint64_t unshare_flags = 0;
     if (host.user_namespaces) unshare_flags |= kCloneNewuser;
     if (host.mount_namespaces) unshare_flags |= kCloneNewns;
@@ -422,7 +422,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                     // privilege path we never want, and no_new_privs alone does
                     // not cover a nested userns.
                     flags |= kMsNosuid;
-                    if (m.optional) flags |= kClayMountOptional;
+                    if (m.optional) flags |= kMudMountOptional;
                     // the mount point must exist AND be the same kind of thing
                     // as the source: binding a file onto a directory fails with
                     // ENOTDIR. we cannot stat at compile time (the plan may be
@@ -476,7 +476,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                     if (m.kind == MountKind::bind_ro) add |= kMsRdonly;
                     b.op(OpCode::remount_recursive,
                          RemountRecursiveOp{b.intern(dst),
-                                            add | (m.optional ? kClayMountOptional : 0)});
+                                            add | (m.optional ? kMudMountOptional : 0)});
                     break;
                 }
                 case MountKind::tmpfs: {
@@ -547,7 +547,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                     // address, which defeats KASLR and turns an unexploitable
                     // bug into an exploitable one. bubblewrap leaves these
                     // readable and expects the caller to think of it; the escape
-                    // corpus caught claybin doing the same, which is how this
+                    // corpus caught mudbin doing the same, which is how this
                     // list exists.
                     //
                     // masking is a bind of /dev/null over the file: reads get
@@ -566,7 +566,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                         std::string target = dst + "/" + leak;
                         b.op(OpCode::mount,
                              MountOp{b.intern("/dev/null"), b.intern(target), b.intern("none"),
-                                     Ref{}, kMsBind | kMsNosuid | kClayMountOptional});
+                                     Ref{}, kMsBind | kMsNosuid | kMudMountOptional});
                     }
                     // the write-dangerous ones need a READ-ONLY mask, and
                     // /dev/null cannot provide one: a bind of /dev/null accepts
@@ -584,11 +584,11 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                         std::string target = dst + "/" + danger;
                         b.op(OpCode::mount,
                              MountOp{b.intern(kRoMaskFile), b.intern(target), b.intern("none"),
-                                     Ref{}, kMsBind | kMsNosuid | kClayMountOptional});
+                                     Ref{}, kMsBind | kMsNosuid | kMudMountOptional});
                         b.op(OpCode::mount,
                              MountOp{b.intern("none"), b.intern(target), b.intern("none"),
                                      Ref{}, kMsBind | kMsRemount | kMsRdonly | kMsNosuid |
-                                                kClayMountOptional});
+                                                kMudMountOptional});
                     }
                     // /proc/sys read-only, the way docker does it. not empty:
                     // V8 aborts at startup without /proc/sys/vm. the recursive
@@ -596,11 +596,11 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                     const std::string sys = dst + "/sys";
                     b.op(OpCode::mount,
                          MountOp{b.intern(sys), b.intern(sys), b.intern("none"), Ref{},
-                                 kMsBind | kMsRec | kMsNosuid | kClayMountOptional});
+                                 kMsBind | kMsRec | kMsNosuid | kMudMountOptional});
                     b.op(OpCode::mount,
                          MountOp{b.intern("none"), b.intern(sys), b.intern("none"), Ref{},
                                  kMsBind | kMsRemount | kMsRdonly | kMsNosuid | kMsNodev |
-                                     kMsNoexec | kClayMountOptional});
+                                     kMsNoexec | kMudMountOptional});
 
                     report.record(CapId::device_isolation, Enforcement::partial,
                                   "procfs leak masking");
@@ -653,7 +653,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                         // a security failure -- it just is not there.
                         b.op(OpCode::mount,
                              MountOp{b.intern(host_node), b.intern(sand_node), b.intern("none"),
-                                     Ref{}, kMsBind | kClayMountOptional});
+                                     Ref{}, kMsBind | kMudMountOptional});
                     }
                     // stdio are symlinks into procfs, not devices.
                     for (int fdno = 0; fdno < 3; ++fdno) {
@@ -674,7 +674,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                     b.op(OpCode::mount,
                          MountOp{b.intern("devpts"), b.intern(dst + "/pts"), b.intern("devpts"),
                                  b.intern("newinstance,ptmxmode=0666,mode=620"),
-                                 kMsNosuid | kMsNoexec | kClayMountOptional});
+                                 kMsNosuid | kMsNoexec | kMudMountOptional});
                     b.op(OpCode::symlink_at,
                          SymlinkOp{b.intern("pts/ptmx"), b.intern(dst + "/ptmx")});
                     // /dev/shm is its own tmpfs with a cap, the way docker
@@ -719,10 +719,10 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                          MountOp{b.intern("tmpfs"), b.intern(dst), b.intern("tmpfs"),
                                  b.intern("mode=0555,size=4k"),
                                  kMsNosuid | kMsNodev | kMsNoexec | kMsRdonly |
-                                     kClayMountOptional});
+                                     kMudMountOptional});
                     b.op(OpCode::mount,
                          MountOp{b.intern(kRoMaskFile), b.intern(dst), b.intern("none"),
-                                 Ref{}, kMsBind | kMsSilent | kClayMountOptional});
+                                 Ref{}, kMsBind | kMsSilent | kMudMountOptional});
                     break;
                 }
                 case MountKind::dir: {
@@ -736,7 +736,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                     // NOT optional: mounting mqueue needs privilege an
                     // unprivileged user namespace does not have, so this usually
                     // fails -- and bubblewrap fails too. making it optional would
-                    // mean claybin "succeeds" with no /dev/mqueue while the caller
+                    // mean mudbin "succeeds" with no /dev/mqueue while the caller
                     // believes they got one, which is exactly the kind of quiet
                     // divergence this library exists to avoid.
                     b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
@@ -954,7 +954,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // a guest has handed that key over, and no mount or landlock policy takes
         // it back.
         //
-        // bwrap closes only the fds it knows about; claybin closes everything,
+        // bwrap closes only the fds it knows about; mudbin closes everything,
         // because "fds the caller forgot" is exactly the dangerous set.
         //
         // it goes here rather than in the fds phase because the mount phase uses
@@ -1290,14 +1290,14 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 }
             }
             if (!chain.empty() && !mask_unexpressible) {
-                out.fidelity = clay::meet(out.fidelity, Fidelity::approximate);
+                out.fidelity = mud::meet(out.fidelity, Fidelity::approximate);
                 masks_per_entry = true;
             }
         }
         if (mask_unexpressible) {
             // Error carries a static string, so the directory goes to stderr
             // for whoever is debugging; the mechanism names the failure.
-            std::fprintf(stderr, "claybin: cannot list %s to express a mask under it\n",
+            std::fprintf(stderr, "mudbin: cannot list %s to express a mask under it\n",
                          mask_dir.c_str());
             return std::unexpected(Error{Errc::unsupported,
                 "a mask under a landlock grant needs its directory listed, "
@@ -1644,4 +1644,4 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     return out;
 }
 
-}  // namespace clay
+}  // namespace mud

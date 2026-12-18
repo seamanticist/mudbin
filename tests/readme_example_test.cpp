@@ -3,13 +3,13 @@
 
 #include "harness.hpp"
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/policy/policy.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/policy/policy.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
-using namespace clay::literals;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::literals;
+using namespace mud::test;
 
 int main() {
     // --- README: the headline example ------------------------------------

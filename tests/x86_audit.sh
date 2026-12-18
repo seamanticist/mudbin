@@ -10,12 +10,12 @@
 # also, as in aarch64_audit: a number that names no syscall, or a forbidden
 # syscall allowed anywhere, fails.
 #
-# usage: x86_audit.sh <path-to-clay_dump_x86>
+# usage: x86_audit.sh <path-to-mud_dump_x86>
 set -e
 
 DUMP="${1:-}"
 if [ -z "$DUMP" ] || [ ! -x "$DUMP" ]; then
-    echo "skip x86_audit: no dump binary (pass \$<TARGET_FILE:clay_dump_x86>)"
+    echo "skip x86_audit: no dump binary (pass \$<TARGET_FILE:mud_dump_x86>)"
     exit 0
 fi
 H64=/usr/include/asm/unistd_64.h

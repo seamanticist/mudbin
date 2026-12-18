@@ -8,7 +8,7 @@
 // landlock rules and a 15-op plan while the actual plan had 77 ops, and that sent
 // me looking in entirely the wrong place.
 //
-// to audit a REAL invocation, use `claybin-run --audit` with the flags you
+// to audit a REAL invocation, use `mudbin-run --audit` with the flags you
 // actually care about. it compiles the policy those flags describe and prints the
 // same report. this program is for "what can this kernel do", not "what will my
 // sandbox do".
@@ -16,12 +16,12 @@
 #include <cstdio>
 #include <cstring>
 
-#include "claybin/linux/cgroup.hpp"
-#include "claybin/plan/compile.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/linux/cgroup.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::literals;
 
 int main(int argc, char** argv) {
     // refuse to silently ignore arguments. a tool that accepts flags and does
@@ -29,11 +29,11 @@ int main(int argc, char** argv) {
     if (argc > 1) {
         bool help = std::strcmp(argv[1], "-h") == 0 || std::strcmp(argv[1], "--help") == 0;
         std::fprintf(help ? stdout : stderr,
-                     "claybin-audit: reports host capabilities and compiles one FIXED\n"
+                     "mudbin-audit: reports host capabilities and compiles one FIXED\n"
                      "example policy. it takes no arguments.\n"
                      "\n"
                      "to audit a real invocation, use:\n"
-                     "  claybin-run --audit <the flags you care about> -- /bin/true\n");
+                     "  mudbin-run --audit <the flags you care about> -- /bin/true\n");
         return help ? 0 : 2;
     }
 

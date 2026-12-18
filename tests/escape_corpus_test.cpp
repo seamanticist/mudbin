@@ -20,13 +20,13 @@
 
 #include "attacks.hpp"
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/shapes.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/shapes.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 #if defined(__linux__)
 namespace {
@@ -49,14 +49,14 @@ Outcome run_attack(const Policy<Sealed>& pol, const char* self, const char* name
     }
 
     const char* argv[] = {self, "attack", name, nullptr};
-    // the policy's env list is caller data, not part of the plan -- claybin
+    // the policy's env list is caller data, not part of the plan -- mudbin
     // compiles authority, and it is spawn's caller that decides what execve
     // sees. so an env var the guest should read has to be handed over here.
     const char* envp[] = {env_entry, nullptr};
     Command cmd{self, argv, env_entry ? envp : nullptr};
 
     // for the inherited-fd case the harness deliberately leaks one, so the
-    // attack has something to find. the whole point is that claybin closes it
+    // attack has something to find. the whole point is that mudbin closes it
     // anyway.
     int leaked = -1;
     if (leak_fd) {
@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
     // fails identically with and without scoping and proves nothing. so bind one
     // here, outside the sandbox, and hand the guest its name.
     {
-        static constexpr char kProbeName[] = "claybin-scope-probe";
+        static constexpr char kProbeName[] = "mudbin-scope-probe";
 
         int lfd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         CHECK(lfd >= 0);
@@ -259,7 +259,7 @@ int main(int argc, char** argv) {
                     .dev_fs("/dev")
                     .workdir("/")
                     .connect("example.invalid", 443)
-                    .env("CLAY_ABSTRACT_PROBE", kProbeName)
+                    .env("MUD_ABSTRACT_PROBE", kProbeName)
                     .syscall_profile(profiles::compiler_with_network())
                     .memory(256_MB)
                     .processes(64)
@@ -267,7 +267,7 @@ int main(int argc, char** argv) {
             };
 
             Outcome o = run_attack(with_net(), inner, "net.abstract_unix_live", false,
-                                   "CLAY_ABSTRACT_PROBE=" "claybin-scope-probe");
+                                   "MUD_ABSTRACT_PROBE=" "mudbin-scope-probe");
             std::fprintf(stderr, "    net.abstract_unix_live %s\n",
                          !o.started                     ? "DID NOT START"
                          : o.code == attacks::kEscaped   ? "*** ESCAPED ***"
@@ -342,7 +342,7 @@ int main(int argc, char** argv) {
         }
 
         // a PATHNAME unix socket, which scoping does not cover
-        const std::string sock_path = std::string{dir} + "/clay-pathname-probe.sock";
+        const std::string sock_path = std::string{dir} + "/mud-pathname-probe.sock";
         ::unlink(sock_path.c_str());
         int ufd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         sockaddr_un ua{};
@@ -365,9 +365,9 @@ int main(int argc, char** argv) {
             CHECK_EQ(r, 0);
         }
 
-        const std::string port_env = "CLAY_LOOPBACK_PROBE_PORT=" + std::to_string(lport);
-        const std::string udp_env = "CLAY_LOOPBACK_PROBE_PORT=" + std::to_string(uport);
-        const std::string sock_env = "CLAY_PATHNAME_SOCK=" + sock_path;
+        const std::string port_env = "MUD_LOOPBACK_PROBE_PORT=" + std::to_string(lport);
+        const std::string udp_env = "MUD_LOOPBACK_PROBE_PORT=" + std::to_string(uport);
+        const std::string sock_env = "MUD_PATHNAME_SOCK=" + sock_path;
 
         // The policy under test: network authority AND its own namespace,
         // which is what xibe's default posture builds.
@@ -384,8 +384,8 @@ int main(int argc, char** argv) {
                 .workdir("/")
                 .connect("", 0)
                 .private_netns()
-                .env("CLAY_LOOPBACK_PROBE_PORT", std::to_string(probe_port))
-                .env("CLAY_PATHNAME_SOCK", probe_sock)
+                .env("MUD_LOOPBACK_PROBE_PORT", std::to_string(probe_port))
+                .env("MUD_PATHNAME_SOCK", probe_sock)
                 .syscall_profile(profiles::compiler_with_network())
                 .memory(256_MB)
                 .processes(64)
@@ -410,8 +410,8 @@ int main(int argc, char** argv) {
                 continue;
             }
             const std::string env = c.sock
-                ? std::string{"CLAY_PATHNAME_SOCK="} + c.sock
-                : "CLAY_LOOPBACK_PROBE_PORT=" + std::to_string(c.port);
+                ? std::string{"MUD_PATHNAME_SOCK="} + c.sock
+                : "MUD_LOOPBACK_PROBE_PORT=" + std::to_string(c.port);
             Outcome o = run_attack(proxied(c.port, c.sock ? c.sock : ""), inner,
                                    c.name, false, env.c_str());
             std::fprintf(stderr, "    %-22s %s\n", c.name,

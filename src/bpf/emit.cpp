@@ -1,9 +1,9 @@
-#include "claybin/bpf/emit.hpp"
+#include "mudbin/bpf/emit.hpp"
 
 #include <algorithm>
 #include <cstddef>
 
-namespace clay::bpf {
+namespace mud::bpf {
 namespace {
 
 constexpr Insn ld_abs(std::uint32_t off) { return Insn{kLd | kW | kAbs, 0, 0, off}; }
@@ -440,4 +440,4 @@ std::uint32_t evaluate_with_args(const Program& prog, std::uint32_t nr, std::uin
     return kRetKillProcess;  // fell off the end: treat as deny
 }
 
-}  // namespace clay::bpf
+}  // namespace mud::bpf

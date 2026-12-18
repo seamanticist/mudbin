@@ -1,4 +1,4 @@
-// claybin: filesystem authority as a lattice over a path tree.
+// mudbin: filesystem authority as a lattice over a path tree.
 //
 // a grant maps a path prefix to a set of rights, inherited by the whole subtree
 // unless a more specific grant overrides it. "most specific wins" matches
@@ -22,9 +22,9 @@
 #include <string_view>
 #include <vector>
 
-#include "claybin/core/lattice.hpp"
+#include "mudbin/core/lattice.hpp"
 
-namespace clay {
+namespace mud {
 
 struct FileRightsTag {};
 
@@ -379,4 +379,4 @@ class FsAuthority {
 static_assert(Lattice<FileRights>);
 static_assert(Lattice<FsAuthority>);
 
-}  // namespace clay
+}  // namespace mud

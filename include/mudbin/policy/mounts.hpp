@@ -1,13 +1,13 @@
-// claybin: the mount model -- constructing a filesystem tree, bubblewrap-style.
+// mudbin: the mount model -- constructing a filesystem tree, bubblewrap-style.
 //
-// this is a DIFFERENT axis from FsAuthority, and claybin does both:
+// this is a DIFFERENT axis from FsAuthority, and mudbin does both:
 //
 //   mounts    decide what is VISIBLE at all (a new root built from binds)
 //   landlock  decide what is ACCESSIBLE among the things that are visible
 //
 // bubblewrap only has the first. a path that is bind-mounted read-write into a
 // bwrap sandbox is fully writable, and the only way to narrow it is to not mount
-// it. claybin can mount a tree and then further restrict it, so "mount
+// it. mudbin can mount a tree and then further restrict it, so "mount
 // /workspace rw but deny .git" is expressible without a second bind.
 //
 // the two also fail differently, which is the point of having both: a mount
@@ -22,11 +22,11 @@
 #include <vector>
 #include <unistd.h>
 
-#include "claybin/core/fd.hpp"
-#include "claybin/core/lattice.hpp"
-#include "claybin/policy/filesystem.hpp"
+#include "mudbin/core/fd.hpp"
+#include "mudbin/core/lattice.hpp"
+#include "mudbin/policy/filesystem.hpp"
 
-namespace clay {
+namespace mud {
 
 // is `link` already a symlink on THIS host pointing at exactly `target`? the
 // question a mountless backend asks of a symlink in the plan: if the answer is
@@ -352,7 +352,7 @@ class MountPlan {
     // out of a namespace it does not control.
     //
     // so: a TOCTOU window between resolution and mount remains, and it is not
-    // closable from inside claybin. bubblewrap has it too and documents it. it is
+    // closable from inside mudbin. bubblewrap has it too and documents it. it is
     // narrower here because resolution happens pre-fork in the parent, capturing
     // the caller's own view of the filesystem -- but it is a window, and a caller
     // passing an fd into a directory somebody else can rename should know that.
@@ -492,7 +492,7 @@ class MountPlan {
             }
 
             if (f != Fidelity::exact && notes) notes->push_back({i, f, why});
-            acc = clay::meet(acc, f);
+            acc = mud::meet(acc, f);
         }
         return acc;
     }
@@ -613,4 +613,4 @@ class MountPlan {
     std::vector<Mount> mounts_;
 };
 
-}  // namespace clay
+}  // namespace mud

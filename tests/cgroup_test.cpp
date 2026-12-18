@@ -17,14 +17,14 @@
 #include <unistd.h>
 #endif
 
-#include "claybin/linux/cgroup.hpp"
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/shapes.hpp"
+#include "mudbin/linux/cgroup.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/shapes.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 #if defined(__linux__)
 namespace {
@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
 
     // -- create() never adopts a cgroup that is already there --------------
     //
-    // names are clay-<hint>-<pid>, so a second create() from the same process
+    // names are mud-<hint>-<pid>, so a second create() from the same process
     // -- a supervisor with two sandboxes -- used to hit EEXIST, shrug, and hand
     // back the SAME cgroup: one pool for both guests, the second policy's limits
     // over the first's. a leftover from a dead process with our pid was adopted
@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
         const std::string& parent =
             probe.delegating_path.empty() ? probe.own_path : probe.delegating_path;
         char squat[64];
-        std::snprintf(squat, sizeof squat, "/clay-adopt-%d", static_cast<int>(::getpid()));
+        std::snprintf(squat, sizeof squat, "/mud-adopt-%d", static_cast<int>(::getpid()));
         const std::string squatted = parent + squat;
         // stands in for the cgroup a dead process with our pid left behind.
         // EEXIST is fine -- that IS such a leftover, from a run that died here

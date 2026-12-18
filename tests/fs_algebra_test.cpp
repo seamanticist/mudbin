@@ -3,10 +3,10 @@
 
 #include "harness.hpp"
 
-#include "claybin/policy/filesystem.hpp"
+#include "mudbin/policy/filesystem.hpp"
 
-using namespace clay;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::test;
 
 int main() {
     // -- normalization -----------------------------------------------------

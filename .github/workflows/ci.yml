@@ -1,6 +1,6 @@
 name: ci
 
-# claybin has never built or run anywhere but one developer machine: one kernel,
+# mudbin has never built or run anywhere but one developer machine: one kernel,
 # one arch, one libc, one compiler. for a sandbox that is the single biggest
 # credibility gap, because every "it works" claim is really "it works there".
 #
@@ -44,7 +44,7 @@ jobs:
             cxx: clang++
             build: Debug
             # Ubuntu's default clang pairs with a libstdc++ older than
-            # <expected>, and claybin is built on std::expected. libc++ has it,
+            # <expected>, and mudbin is built on std::expected. libc++ has it,
             # so the clang lane uses that -- which also makes this lane test a
             # genuinely different standard library rather than just a different
             # front end, which is the more useful thing to cover.
@@ -76,7 +76,7 @@ jobs:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
         run: |
-          cmake -S . -B build -G Ninja -DCLAYBIN_TESTS=ON \
+          cmake -S . -B build -G Ninja -DMUDBIN_TESTS=ON \
             -DCMAKE_BUILD_TYPE=${{ matrix.build }} \
             -DCMAKE_CXX_FLAGS="${{ matrix.extra_flags }}"
       - name: build
@@ -86,7 +86,7 @@ jobs:
         # every interesting test is worse than no lane, so make the skips visible.
         run: |
           uname -srm
-          ./build/claybin-audit || true
+          ./build/mudbin-audit || true
       - name: test
         run: ctest --test-dir build --output-on-failure -j2
       - name: assert the sandbox tests actually RAN
@@ -113,13 +113,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
       - name: configure
         run: |
-          cmake -S . -B build -G Ninja -DCLAYBIN_TESTS=ON \
+          cmake -S . -B build -G Ninja -DMUDBIN_TESTS=ON \
             -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
       - run: cmake --build build -j
       - name: test
         # the forking tests cannot run instrumented: ASan reserves ~20 TB of
-        # shadow address space, which claybin's own RLIMIT_AS refuses, so the
+        # shadow address space, which mudbin's own RLIMIT_AS refuses, so the
         # sandboxed guest cannot start. that is a property of the sandbox
         # working, not a bug -- so those tests are excluded here and covered by
         # the plain lanes above.
@@ -135,7 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
-      - run: cmake -S . -B build -G Ninja -DCLAYBIN_TESTS=ON
+      - run: cmake -S . -B build -G Ninja -DMUDBIN_TESTS=ON
       - run: cmake --build build -j
       - name: audit the aarch64 syscall tables
         # these tables cannot be EXECUTED without aarch64 hardware, so they are
@@ -153,7 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
-      - run: cmake -S . -B build -G Ninja -DCLAYBIN_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake -S . -B build -G Ninja -DMUDBIN_TESTS=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build -j
       - name: fuzz the policy compiler
         # a different seed base per shard, or every shard explores the same
@@ -162,5 +162,5 @@ jobs:
         run: |
           for seed in 1 2 3 4 5 6 7 8; do
             printf 'seed %s: ' "$seed"
-            CLAY_FUZZ_SEED=$seed CLAY_FUZZ_CASES=50000 ./build/compile_fuzz_test | tail -1
+            MUD_FUZZ_SEED=$seed MUD_FUZZ_CASES=50000 ./build/compile_fuzz_test | tail -1
           done

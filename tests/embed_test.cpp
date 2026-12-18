@@ -1,13 +1,13 @@
 // The embedder's use case: run a command in a sandbox and capture its output
 // over a pipe the CALLER owns, with the caller's own wait/reap.
 //
-// This is the thing that makes claybin a library rather than a subprocess. If
+// This is the thing that makes mudbin a library rather than a subprocess. If
 // the pipe does not survive spawn()'s close sweep, an embedder gets a command
 // that runs and produces nothing -- which looks like a broken sandbox rather
 // than a missing fd.
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/spawn.hpp"
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/spawn.hpp"
+#include "mudbin/policy/profiles.hpp"
 
 #include "harness.hpp"
 
@@ -20,9 +20,9 @@
 #include <unistd.h>
 #endif
 
-using namespace clay;
-using namespace clay::literals;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::literals;
+using namespace mud::test;
 
 #if defined(__linux__)
 

@@ -1,4 +1,4 @@
-// claybin: the policy, with phase encoded in the type.
+// mudbin: the policy, with phase encoded in the type.
 //
 //   Policy<Draft>   mutable, can grant authority, cannot be run
 //     | seal() &&   consumes the draft
@@ -15,15 +15,15 @@
 #include <utility>
 #include <vector>
 
-#include "claybin/core/error.hpp"
-#include "claybin/core/lattice.hpp"
-#include "claybin/policy/caps.hpp"
-#include "claybin/policy/filesystem.hpp"
-#include "claybin/policy/mounts.hpp"
-#include "claybin/policy/resources.hpp"
-#include "claybin/policy/syscalls.hpp"
+#include "mudbin/core/error.hpp"
+#include "mudbin/core/lattice.hpp"
+#include "mudbin/policy/caps.hpp"
+#include "mudbin/policy/filesystem.hpp"
+#include "mudbin/policy/mounts.hpp"
+#include "mudbin/policy/resources.hpp"
+#include "mudbin/policy/syscalls.hpp"
 
-namespace clay {
+namespace mud {
 
 // phase tags
 struct Draft {};
@@ -715,4 +715,4 @@ inline Policy<Sealed> Policy<Draft>::seal() && {
 
 static_assert(Lattice<Policy<Sealed>>);
 
-}  // namespace clay
+}  // namespace mud

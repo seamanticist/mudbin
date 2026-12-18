@@ -1,4 +1,4 @@
-// claybin: linux capabilities as a lattice.
+// mudbin: linux capabilities as a lattice.
 //
 // a capability set is authority, so it is a Flags lattice like everything else:
 // meet is intersection, and there is no public join. that matters more here than
@@ -6,16 +6,16 @@
 // GRANT privilege -- so it lives on the Draft, where granting is explicit, and
 // composing two sealed policies can never resurrect a capability either dropped.
 //
-// the name table is here because there is no libcap dependency: claybin emits
+// the name table is here because there is no libcap dependency: mudbin emits
 // its own prctl calls, so it needs its own CAP_* names.
 #pragma once
 
 #include <cstdint>
 #include <string_view>
 
-#include "claybin/core/lattice.hpp"
+#include "mudbin/core/lattice.hpp"
 
-namespace clay {
+namespace mud {
 
 struct CapsTag {};
 
@@ -183,9 +183,9 @@ constexpr std::string_view cap_name(int cap) {
     }
 }
 
-// the ones that are escapes rather than conveniences. claybin refuses to grant
+// the ones that are escapes rather than conveniences. mudbin refuses to grant
 // these even when asked, because handing them to a sandboxed process defeats the
-// sandbox outright and a caller who wants that does not need claybin.
+// sandbox outright and a caller who wants that does not need mudbin.
 constexpr Caps forbidden_caps() {
     return Caps{Caps::of(cap_num::sys_admin).bits() | Caps::of(cap_num::sys_module).bits() |
                 Caps::of(cap_num::sys_rawio).bits() | Caps::of(cap_num::sys_ptrace).bits() |
@@ -197,4 +197,4 @@ constexpr Caps forbidden_caps() {
 
 static_assert(Lattice<Caps>);
 
-}  // namespace clay
+}  // namespace mud

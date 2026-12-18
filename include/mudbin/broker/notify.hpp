@@ -1,4 +1,4 @@
-// claybin: seccomp user-notification brokering.
+// mudbin: seccomp user-notification brokering.
 //
 // this is the piece that makes a sandbox a CAPABILITY SYSTEM rather than a
 // filter. SECCOMP_RET_USER_NOTIF hands a blocked syscall to a userspace
@@ -22,7 +22,7 @@
 // the kernel's answer is SECCOMP_IOCTL_NOTIF_ADDFD plus an explicit validity
 // check: the supervisor must re-verify the notification is still live -- the
 // guest thread alive, the id not reused -- immediately before responding.
-// claybin therefore supports exactly two shapes of decision:
+// mudbin therefore supports exactly two shapes of decision:
 //
 //   scalar-only           decide from register values alone. sound, always.
 //   supervisor-performs   the supervisor does the work and injects a descriptor;
@@ -72,11 +72,11 @@
 #include <functional>
 #include <optional>
 
-#include "claybin/core/error.hpp"
-#include "claybin/core/fd.hpp"
-#include "claybin/policy/syscalls.hpp"
+#include "mudbin/core/error.hpp"
+#include "mudbin/core/fd.hpp"
+#include "mudbin/policy/syscalls.hpp"
 
-namespace clay::broker {
+namespace mud::broker {
 
 // one syscall the guest attempted, as the kernel described it.
 //
@@ -175,4 +175,4 @@ class Listener {
 // only for the families we are willing to broker.
 Decision decide_socket(const Request& req, bool any_network_allowed);
 
-}  // namespace clay::broker
+}  // namespace mud::broker

@@ -9,14 +9,14 @@
 //
 // the aarch64 tables have never executed -- no hardware here, no cross
 // toolchain -- so this is the strongest check available short of real hardware.
-#define CLAY_PROFILE_ARCH_AARCH64 1
-#define CLAY_PROFILES_NAMESPACE profiles_aarch64_dump
+#define MUD_PROFILE_ARCH_AARCH64 1
+#define MUD_PROFILES_NAMESPACE profiles_aarch64_dump
 
 #include <cstdio>
 
-#include "claybin/policy/profiles.hpp"
+#include "mudbin/policy/profiles.hpp"
 
-using namespace clay;
+using namespace mud;
 
 int main() {
     struct Named {

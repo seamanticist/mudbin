@@ -4,13 +4,13 @@
 
 #include "harness.hpp"
 
-#include "claybin/policy/filesystem.hpp"
-#include "claybin/policy/policy.hpp"
-#include "claybin/policy/resources.hpp"
-#include "claybin/policy/syscalls.hpp"
+#include "mudbin/policy/filesystem.hpp"
+#include "mudbin/policy/policy.hpp"
+#include "mudbin/policy/resources.hpp"
+#include "mudbin/policy/syscalls.hpp"
 
-using namespace clay;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::test;
 
 // checks every law for one sample triple.
 template <Lattice T>
@@ -18,7 +18,7 @@ void check_laws(const char* what, const T& a, const T& b, const T& c) {
 #define LAW(expr)                                                                    \
     do {                                                                             \
         if (!(expr)) std::fprintf(stderr, "  [%s] law broken: %s\n", what, #expr);   \
-        ::clay::test::report((expr), #expr, __FILE__, __LINE__);                     \
+        ::mud::test::report((expr), #expr, __FILE__, __LINE__);                     \
     } while (0)
     LAW((a & a) == a);                        // idempotent
     LAW((a & b) == (b & a));                  // commutative

@@ -1,4 +1,4 @@
-// claybin: syscall authority as a lattice.
+// mudbin: syscall authority as a lattice.
 //
 // a policy is a default action plus a sparse set of per-syscall overrides. the
 // actions themselves form a chain ordered by permissiveness, so meet is just
@@ -12,9 +12,9 @@
 #include <span>
 #include <vector>
 
-#include "claybin/core/lattice.hpp"
+#include "mudbin/core/lattice.hpp"
 
-namespace clay {
+namespace mud {
 
 // ordered least-permissive to most-permissive. the numeric order IS the lattice
 // order; do not reorder without updating meet().
@@ -233,7 +233,7 @@ class SyscallPolicy {
                 std::set_intersection(s.values.begin(), s.values.end(), v.begin(), v.end(),
                                       std::back_inserter(both));
                 s.values = std::move(both);
-                s.action = clay::meet(s.action, a);
+                s.action = mud::meet(s.action, a);
                 return *this;
             }
         }
@@ -329,14 +329,14 @@ class SyscallPolicy {
 
     SyscallPolicy meet(const SyscallPolicy& o) const {
         SyscallPolicy out;
-        out.default_ = clay::meet(default_, o.default_);
+        out.default_ = mud::meet(default_, o.default_);
         out.default_errno_ = default_errno_;
         // the union of both rule sets is exactly the set of syscalls where the
         // result can differ from the new default.
         auto add = [&](SysNr nr) {
             for (const auto& r : out.rules_)
                 if (r.nr == nr) return;
-            SysAction a = clay::meet(action_for(nr), o.action_for(nr));
+            SysAction a = mud::meet(action_for(nr), o.action_for(nr));
             std::uint16_t e = action_for(nr) <= o.action_for(nr) ? errno_for(nr) : o.errno_for(nr);
             if (a == out.default_) return;  // redundant with the default
             out.rules_.push_back({nr, a, e});
@@ -356,7 +356,7 @@ class SyscallPolicy {
             for (auto& x : out.arg_rules_) {
                 if (x.nr == r.nr && x.arg_index == r.arg_index && x.cmp == r.cmp &&
                     x.value == r.value && x.mask == r.mask && x.width == r.width) {
-                    x.action = clay::meet(x.action, r.action);
+                    x.action = mud::meet(x.action, r.action);
                     have = true;
                     break;
                 }
@@ -379,7 +379,7 @@ class SyscallPolicy {
                     std::set_intersection(x.values.begin(), x.values.end(), s.values.begin(),
                                           s.values.end(), std::back_inserter(both));
                     x.values = std::move(both);
-                    x.action = clay::meet(x.action, s.action);
+                    x.action = mud::meet(x.action, s.action);
                     have = true;
                     break;
                 }
@@ -428,4 +428,4 @@ class SyscallPolicy {
 
 static_assert(Lattice<SyscallPolicy>);
 
-}  // namespace clay
+}  // namespace mud

@@ -11,10 +11,10 @@
 //   <abi> <profile> <ALLOW|ARGS|NOTIFY|KILL|ERRNO=n> <nr>
 #include <cstdio>
 
-#include "claybin/policy/profiles.hpp"
-#include "claybin/policy/profiles_i386.hpp"
+#include "mudbin/policy/profiles.hpp"
+#include "mudbin/policy/profiles_i386.hpp"
 
-using namespace clay;
+using namespace mud;
 
 namespace {
 

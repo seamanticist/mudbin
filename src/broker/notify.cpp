@@ -1,4 +1,4 @@
-#include "claybin/broker/notify.hpp"
+#include "mudbin/broker/notify.hpp"
 
 
 #include <cerrno>
@@ -8,7 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-namespace clay::broker {
+namespace mud::broker {
 namespace {
 
 // the notification structs. defined here rather than relying on the kernel
@@ -193,5 +193,5 @@ Decision decide_socket(const Request& req, bool any_network_allowed) {
     return Decision::allow_it();
 }
 
-}  // namespace clay::broker
+}  // namespace mud::broker
 

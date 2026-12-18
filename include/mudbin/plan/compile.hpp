@@ -1,4 +1,4 @@
-// claybin: policy -> plan.
+// mudbin: policy -> plan.
 //
 // this is the whole "thinking" step, and it is deliberately pure: it takes a
 // sealed policy plus a description of what the host kernel supports, and
@@ -9,14 +9,14 @@
 // compiler says `none` instead of quietly dropping it.
 #pragma once
 
-#include "claybin/core/error.hpp"
-#include "claybin/core/witness.hpp"
-#include "claybin/linux/cgroup.hpp"
-#include "claybin/plan/plan.hpp"
-#include "claybin/policy/mounts.hpp"
-#include "claybin/policy/policy.hpp"
+#include "mudbin/core/error.hpp"
+#include "mudbin/core/witness.hpp"
+#include "mudbin/linux/cgroup.hpp"
+#include "mudbin/plan/plan.hpp"
+#include "mudbin/policy/mounts.hpp"
+#include "mudbin/policy/policy.hpp"
 
-namespace clay {
+namespace mud {
 
 // what the host can actually do. probed once at runtime on linux, but a plain
 // value so tests can describe any kernel, including ones that do not exist.
@@ -40,7 +40,7 @@ struct HostCapabilities {
     // NOT a bool. "cgroup2 is mounted" and "we can actually use it" are
     // different facts: cgroup v2 refuses to enable controllers in a cgroup that
     // holds processes, so a caller launched into a shared cgroup (a terminal,
-    // a desktop session) cannot get limits no matter what claybin does. the
+    // a desktop session) cannot get limits no matter what mudbin does. the
     // earlier bool version of this field is exactly how a library ends up
     // claiming `strong` on memory while the write is going to fail.
     cgroup::Availability cgroups{cgroup::Availability::absent};
@@ -65,7 +65,7 @@ struct HostCapabilities {
     // (firecracker's getting-started names exactly this: the kvm module plus
     // read-write access to the device). it is necessary, not sufficient -- a
     // VMM binary still has to exist -- so a true here means "the hardware
-    // boundary is available", not "claybin can give it to you".
+    // boundary is available", not "mudbin can give it to you".
     bool kvm{false};
 
     static HostCapabilities none() { return {}; }
@@ -153,4 +153,4 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
 // non-linux it reports `none()`.
 HostCapabilities probe_host();
 
-}  // namespace clay
+}  // namespace mud

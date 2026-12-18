@@ -5,11 +5,11 @@
 
 #include "harness.hpp"
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/policy/shapes.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/policy/shapes.hpp"
 
-using namespace clay;
-using namespace clay::test;
+using namespace mud;
+using namespace mud::test;
 
 int main() {
     // a host with every wall EXCEPT mount namespaces: a locked-down linux, or

@@ -4,14 +4,14 @@
 
 #include "harness.hpp"
 
-#include "claybin/plan/compile.hpp"
-#include "claybin/plan/plan.hpp"
-#include "claybin/policy/profiles.hpp"
-#include "claybin/policy/profiles_i386.hpp"
+#include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/plan.hpp"
+#include "mudbin/policy/profiles.hpp"
+#include "mudbin/policy/profiles_i386.hpp"
 
-using namespace clay;
-using namespace clay::test;
-using namespace clay::literals;
+using namespace mud;
+using namespace mud::test;
+using namespace mud::literals;
 
 int main() {
 #if defined(__linux__) && defined(__x86_64__)
@@ -212,7 +212,7 @@ int main() {
     // without CAP_SYS_ADMIN the kernel only grants them alongside a user
     // namespace -- so that op failed EPERM and killed the spawn with
     // "unshare (errno 1)" on exactly the locked-down hosts (Ubuntu 24.04's
-    // AppArmor profile, hardened work laptops) that claybin exists to serve.
+    // AppArmor profile, hardened work laptops) that mudbin exists to serve.
     {
         HostCapabilities locked_down;
         locked_down.user_namespaces = false;  // the uid_map write is denied
