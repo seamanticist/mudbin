@@ -1,6 +1,5 @@
 #include "claybin/linux/cgroup.hpp"
 
-#if defined(__linux__)
 
 #include <cerrno>
 #include <cstdio>
@@ -496,25 +495,3 @@ void Group::release() {
 
 }  // namespace clay::cgroup
 
-#else
-
-namespace clay::cgroup {
-Probe probe() {
-    Probe p;
-    p.reason = "cgroups are linux-only";
-    return p;
-}
-Result<Group> create(const Probe& p, const ResourceLimits&, std::string_view) {
-    return std::unexpected(Error{Errc::unsupported, p.reason});
-}
-Status Group::attach(int) const {
-    return std::unexpected(Error{Errc::unsupported, "cgroups are linux-only"});
-}
-Status Group::kill() const {
-    return std::unexpected(Error{Errc::unsupported, "cgroups are linux-only"});
-}
-bool Group::kill_supported() const { return false; }
-void Group::release() {}
-}  // namespace clay::cgroup
-
-#endif

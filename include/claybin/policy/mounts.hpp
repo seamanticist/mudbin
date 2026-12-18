@@ -20,9 +20,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#if !defined(_WIN32)
 #include <unistd.h>
-#endif
 
 #include "claybin/core/fd.hpp"
 #include "claybin/core/lattice.hpp"
@@ -36,16 +34,10 @@ namespace clay {
 // control over the real path stands in faithfully. readlink, not stat: a link
 // to the right place through a different spelling is a different link.
 inline bool host_symlink_matches(const std::string& link, const std::string& target) {
-#if defined(_WIN32)
-    (void)link;
-    (void)target;
-    return false;
-#else
     char buf[4096];
     const ssize_t n = ::readlink(link.c_str(), buf, sizeof buf);
     if (n <= 0 || static_cast<std::size_t>(n) >= sizeof buf) return false;
     return std::string_view{buf, static_cast<std::size_t>(n)} == target;
-#endif
 }
 
 enum class MountKind : std::uint8_t {
@@ -465,12 +457,10 @@ class MountPlan {
                     }
                     break;
                 case MountKind::mask:
-                    // windows can do this one: an ACL denying the AppContainer
-                    // SID on that object is exactly "make this path be nothing
-                    // to you", and unlike the landlock case it composes with
-                    // the grants around it.
+                    // landlock cannot deny below a grant, so compile() moves the
+                    // grant down to the masked path's siblings instead.
                     f = Fidelity::approximate;
-                    why = "masked by a deny ACE for the container SID, not an empty mount";
+                    why = "masked by granting its siblings, not an empty mount";
                     break;
                 case MountKind::dir:
                     f = Fidelity::impossible;

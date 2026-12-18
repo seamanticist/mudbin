@@ -16,14 +16,12 @@
 #include <string>
 #include <vector>
 
-#if defined(__linux__)
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 #include "claybin/plan/compile.hpp"
 #include "claybin/plan/spawn.hpp"
@@ -214,12 +212,6 @@ void usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
-#if !defined(__linux__)
-    (void)argc;
-    (void)argv;
-    std::fprintf(stderr, "claybin-run: linux only\n");
-    return 1;
-#else
     if (argc < 2) {
         usage();
         return 1;
@@ -1162,5 +1154,4 @@ int main(int argc, char** argv) {
 
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return WEXITSTATUS(status);
-#endif
 }

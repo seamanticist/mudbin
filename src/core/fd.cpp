@@ -2,26 +2,19 @@
 
 #include <cstdio>
 
-#if !defined(_WIN32)
 #include <unistd.h>
-#endif
 
 namespace clay {
 
 void OwnedFd::reset() {
     if (fd_ < 0) return;
-#if !defined(_WIN32)
     // no error check: a failing close on an fd we are discarding tells us
     // nothing actionable, and retrying it is the classic double-close bug.
-    // every POSIX host, not just linux: the macOS backend owns fds too, and
-    // skipping the close there leaks one per reset.
     ::close(fd_);
-#endif
     fd_ = -1;
 }
 
 std::string resolve_fd(BorrowedFd fd) {
-#if defined(__linux__)
     if (!fd.valid()) return {};
     char link[64];
     std::snprintf(link, sizeof link, "/proc/self/fd/%d", fd.get());
@@ -39,10 +32,6 @@ std::string resolve_fd(BorrowedFd fd) {
     std::string s{target, static_cast<std::size_t>(n)};
     if (s.size() > 10 && s.compare(s.size() - 10, 10, " (deleted)") == 0) return {};
     return s;
-#else
-    (void)fd;
-    return {};
-#endif
 }
 
 }  // namespace clay

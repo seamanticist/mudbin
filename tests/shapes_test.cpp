@@ -12,8 +12,8 @@ using namespace clay;
 using namespace clay::test;
 
 int main() {
-    // a host with every wall EXCEPT mount namespaces: windows and macOS in
-    // spirit, and a locked-down linux in practice.
+    // a host with every wall EXCEPT mount namespaces: a locked-down linux, or
+    // a caller already under landlock (which denies mount).
     HostCapabilities mountless = HostCapabilities::modern_linux();
     mountless.mount_namespaces = false;
 

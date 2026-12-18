@@ -147,10 +147,7 @@ lookup over every syscall number, so the fast path is verified, not assumed.
     Policy<Sealed> ──> Security IR ──> backend
                                         linux   : user/mount/pid/net ns, landlock,
                                                   seccomp, cgroup v2, caps, pidfd
-                                        windows : appcontainer, restricted token,
-                                                  job object, mitigation policies
-                                        macos   : seatbelt profile, rlimits
-                                        microvm : kvm / hyper-v / virtualization.fx
+                                        microvm : kvm (planned)
 
 the IR is the contract. backends only ever *lose* expressiveness, and when they
 do they say so in the guarantee report.

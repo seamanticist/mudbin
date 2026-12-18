@@ -6,7 +6,6 @@
 
 #include "claybin/linux/cgroup.hpp"
 
-#if defined(__linux__)
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -20,11 +19,9 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 namespace clay {
 
-#if defined(__linux__)
 namespace {
 
 bool path_exists(const char* p) {
@@ -300,10 +297,5 @@ HostCapabilities probe_host() {
     return h;
 }
 
-#else
-
-HostCapabilities probe_host() { return HostCapabilities::none(); }
-
-#endif
 
 }  // namespace clay

@@ -1,6 +1,5 @@
 #include "claybin/broker/notify.hpp"
 
-#if defined(__linux__)
 
 #include <cerrno>
 #include <cstring>
@@ -196,20 +195,3 @@ Decision decide_socket(const Request& req, bool any_network_allowed) {
 
 }  // namespace clay::broker
 
-#else
-
-namespace clay::broker {
-Result<Request> Listener::next() {
-    return std::unexpected(Error{Errc::unsupported, "broker: linux only"});
-}
-Status Listener::respond(const Request&, const Decision&) {
-    return std::unexpected(Error{Errc::unsupported, "broker: linux only"});
-}
-Status Listener::poll_once(const Handler&) {
-    return std::unexpected(Error{Errc::unsupported, "broker: linux only"});
-}
-bool Listener::still_valid(const Request&) const { return false; }
-Decision decide_socket(const Request&, bool) { return Decision::deny_it(); }
-}  // namespace clay::broker
-
-#endif

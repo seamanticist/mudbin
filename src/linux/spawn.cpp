@@ -1,6 +1,5 @@
 #include "claybin/plan/spawn.hpp"
 
-#if defined(__linux__)
 
 #include <string_view>
 #include <cerrno>
@@ -79,7 +78,6 @@ std::string_view static_mechanism(const char* got) noexcept {
         "landlock_net: no ruleset",
         "landlock_net_rule",
         "landlock_restrict_self",
-        "macos-spawn",
         "microvm backend not implemented",
         "mkdir",
         "mkdir (confined)",
@@ -898,12 +896,3 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
 
 }  // namespace clay
 
-#else
-
-namespace clay {
-Result<Spawned> spawn(const Plan&, const Command&) {
-    return std::unexpected(Error{Errc::unsupported, "spawn: linux only"});
-}
-}  // namespace clay
-
-#endif

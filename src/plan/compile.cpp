@@ -8,12 +8,8 @@
 #include <set>
 #include <string>
 #include <vector>
-#if defined(_WIN32)
-#include <cstdint>
-#else
 #include <dirent.h>
 #include <unistd.h>
-#endif
 
 #include "claybin/bpf/emit.hpp"
 
@@ -26,11 +22,6 @@ namespace {
 // fine -- and refuses rather than guesses when this says nullopt.
 std::optional<std::vector<std::string>> list_dir_entries(const std::string& dir,
                                                          std::size_t cap) {
-#if defined(_WIN32)
-    (void)dir;
-    (void)cap;
-    return std::nullopt;
-#else
     DIR* dp = ::opendir(dir.c_str());
     if (!dp) return std::nullopt;
     std::vector<std::string> out;
@@ -46,33 +37,15 @@ std::optional<std::vector<std::string>> list_dir_entries(const std::string& dir,
     ::closedir(dp);
     std::sort(out.begin(), out.end());   // deterministic plans
     return out;
-#endif
 }
 
 // The caller's uid/gid, for the uid_map/gid_map writes and the setids op.
-//
-// Shimmed rather than #ifdef'd at each of the four call sites, because the
-// surrounding code is PORTABLE by design: compile() turns a policy into a
-// plan on any host (the file's own header says so, and xibe's settings
-// pane calls it on macOS and Windows to preview the walls). Only apply() is
-// linux-only. A bare <unistd.h> broke that promise and took the whole MinGW
-// build down with it -- `'::getuid' has not been declared`.
-//
-// Windows returns 0/0. The values only ever reach a /proc write or a
-// setresuid, neither of which exists there, and a plan built on Windows is
-// inspected rather than applied -- so the number is a placeholder in a field
-// nothing on that platform reads.
-#if defined(_WIN32)
-[[nodiscard]] inline std::uint32_t caller_uid() noexcept { return 0; }
-[[nodiscard]] inline std::uint32_t caller_gid() noexcept { return 0; }
-#else
 [[nodiscard]] inline std::uint32_t caller_uid() noexcept {
     return static_cast<std::uint32_t>(::getuid());
 }
 [[nodiscard]] inline std::uint32_t caller_gid() noexcept {
     return static_cast<std::uint32_t>(::getgid());
 }
-#endif
 
 // ---------------------------------------------------------------------------
 // linux ABI constants. hardcoded rather than #included so this file compiles
@@ -381,7 +354,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     // absent. what is not mounted cannot be named, which is a stronger and much
     // easier-to-audit property than "is denied".
     //
-    // a host with no mount namespaces (windows, macOS, a locked-down linux)
+    // a host with no mount namespaces (a locked-down linux, a landlocked caller)
     // cannot do this. rather than silently dropping the mounts, we ask the plan
     // how faithfully its OTHER interpretation -- pure access control -- can
     // stand in, and refuse when the answer is "it cannot".

@@ -119,15 +119,15 @@ struct Compiled {
     // assert a floor, and fail if the host did not reach it.
     //
     // this is the difference between api portability and security portability.
-    // the same policy compiles on linux, windows and macOS, but the walls you
-    // actually get differ. a program that genuinely needs a syscall filter
+    // the same policy compiles on every linux host, but the walls you actually
+    // get differ. a program that genuinely needs a syscall filter
     // should refuse to run where there is none rather than run unprotected, and
     // this is how it says so:
     //
     //   auto ok = c->require(Enforcement::strong,
     //                        {CapId::fs_read, CapId::syscall_filter});
     //
-    // on macOS that fails, because seccomp has no equivalent there.
+    // on a kernel without seccomp that fails.
     Status require(Enforcement floor, std::initializer_list<CapId> caps) const {
         for (CapId id : caps) {
             if (guarantees.strength(id) < floor)

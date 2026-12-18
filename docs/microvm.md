@@ -78,18 +78,13 @@ now and sets `isolation(Isolation::microvm)`. nothing else changes for them.
 - file io through virtio-fs is slower than a bind mount. big builds will feel
   it.
 
-## how, per platform
+## how
 
-- **linux:** kvm. the candidates for the vmm are libkrun, firecracker and
+- kvm. the candidates for the vmm are libkrun, firecracker and
   cloud-hypervisor. libkrun fits best: it's a library, not a daemon, it has
   virtio-fs and vsock built in, and it's made for running one process in a
   small vm. firecracker is the most battle-tested, but it's a separate binary
   driven over a socket and has no virtio-fs.
-- **macos:** Hypervisor.framework, which libkrun already supports, so the
-  linux work mostly carries over. `HostCapabilities::hypervisor` is already
-  probed.
-- **windows:** hyper-v, through the host compute apis. hardest of the three,
-  and last.
 
 ## order of work
 
@@ -98,8 +93,6 @@ now and sets `isolation(Isolation::microvm)`. nothing else changes for them.
 2. vsock proxy for the network allowlist.
 3. guarantee report, conformance tests, and the escape corpus run inside the
    vm.
-4. macos.
-5. windows.
 
 the escape corpus is the acceptance test. every attack that's `blocked` on the
 process backend has to stay blocked, and the kernel-level ones should become

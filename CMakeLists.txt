@@ -32,106 +32,33 @@ endif()
 
 option(CLAYBIN_TESTS "build tests" ON)
 
+# Linux only (x86_64, aarch64).
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "claybin builds on Linux only")
+endif()
+
 add_library(claybin STATIC
   src/bpf/emit.cpp
   src/plan/compile.cpp
-  src/windows/compile.cpp
-  src/macos/compile.cpp
-  # These two are NOT linux-only despite their paths: each already ends in an
-  # `#else` branch of portable stubs (cgroup::probe() reporting "linux-only",
-  # probe_host() returning none()). Those branches had never been COMPILED,
-  # because the files sat in the Linux-only list while src/plan/compile.cpp --
-  # which calls cgroup::probe() and Group::release() -- is unconditional. So
-  # every non-linux build of the library linked with undefined symbols, which
-  # only stayed hidden while nothing off linux linked a test against it.
   src/plan/probe.cpp
   src/linux/cgroup.cpp
+  src/broker/notify.cpp
+  src/core/fd.cpp
+  src/linux/apply.cpp
+  src/linux/spawn.cpp
 )
-# POSIX-only implementations.
-#
-# These are not "linux-flavoured but portable" the way compile.cpp is -- they
-# call open/read/close/readlink/getuid directly and have no Windows analogue,
-# so there is nothing to shim. They were in the unconditional list, which only
-# worked because compile.cpp sorts first and failed the MinGW build before the
-# linker reached them.
-#
-# Grouped with the linux/ sources rather than given their own guard: the
-# question "does this file need a POSIX host" has one answer and should have
-# one list.
-# Android reports CMAKE_SYSTEM_NAME "Android" but runs the same kernel API.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")
-  target_sources(claybin PRIVATE
-    src/broker/notify.cpp
-    src/core/fd.cpp
-    src/linux/apply.cpp
-    src/linux/spawn.cpp)
-endif()
-
-# The macOS apply path. Same split as linux: macos/compile.cpp is pure and
-# builds everywhere (its tests run in CI on a linux runner), while this file
-# calls sandbox_init/fork/setrlimit and only exists on a mac.
-#
-# src/core/fd.cpp is POSIX, not linux: the macOS spawn path needs OwnedFd too,
-# and leaving it in the linux-only list meant the Apple build linked without
-# it and failed on OwnedFd::reset.
-if(APPLE)
-  target_sources(claybin PRIVATE
-    src/core/fd.cpp
-    src/macos/spawn.cpp)
-endif()
-
-# The Windows apply path. Same split as linux/macos: compile.cpp is pure and
-# builds everywhere (its tests run in CI on a linux runner), spawn.cpp calls
-# the AppContainer/Job/CreateProcess APIs and only exists on windows.
-# Conditional rather than unconditional so the MSVC/MinGW library link keeps
-# working for xibe's settings pane (which compiles plans on windows to
-# preview walls) while the apply step only lands where it can work.
-if(WIN32)
-  target_sources(claybin PRIVATE src/windows/spawn.cpp)
-  target_link_libraries(claybin PUBLIC userenv advapi32)
-  # AppContainer APIs need Win8+ headers; mingw defaults older.
-  target_compile_definitions(claybin PUBLIC _WIN32_WINNT=0x0A00)
-endif()
 target_include_directories(claybin PUBLIC include)
-# GNU-style flags are GNU-ONLY. MSVC takes `/W4` and treats `-Wextra` as a
-# malformed `/W` -- `cl : Command line error D8021 : invalid numeric argument
-# '/Wextra'` -- which kills the Windows release build on the FIRST claybin TU
-# it reaches. It went unnoticed because the library only started being built
-# on Windows recently (the tools were moved into the Linux block for exactly
-# that reason); before that nothing compiled far enough to see these.
-#
-# -fno-exceptions / -fno-rtti have no MSVC spelling that means the same thing
-# (/EH- changes ABI and the consumer sets /EHsc anyway), so they are simply
-# not applied there. claybin's sources throw nothing and use no dynamic_cast,
-# which is a property of the code rather than of the flag -- the flag is a
-# guard against regressing it, and that guard still runs on every Linux and
-# macOS build.
 target_compile_options(claybin PRIVATE
-  $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:
-    -Wall -Wextra -Wconversion -Wshadow -Wold-style-cast
-    -fno-exceptions -fno-rtti>
-  $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
-)
+  -Wall -Wextra -Wconversion -Wshadow -Wold-style-cast
+  -fno-exceptions -fno-rtti)
 # the whole point: no libseccomp, no libcap, no libmount. raw syscalls only.
 target_link_libraries(claybin PUBLIC)
 
-# Both CLI tools are Linux-only.
-#
-# claybin-audit reports what THIS host enforces, which means it calls
-# probe_host() and cgroup::probe() -- the POSIX-only sources above. The
-# library still builds everywhere (xibe's settings pane compiles a plan on
-# macOS and Windows to preview the walls), but a tool that measures a live
-# kernel has nothing to measure off one.
-#
-# It used to be unconditional and only linked because nobody had built the
-# library for Windows far enough to reach it.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_executable(claybin-audit tools/claybin_audit.cpp)
-  target_link_libraries(claybin-audit PRIVATE claybin)
+add_executable(claybin-audit tools/claybin_audit.cpp)
+target_link_libraries(claybin-audit PRIVATE claybin)
 
-  add_executable(claybin-run tools/claybin_run.cpp)
-  target_link_libraries(claybin-run PRIVATE claybin)
-endif()
+add_executable(claybin-run tools/claybin_run.cpp)
+target_link_libraries(claybin-run PRIVATE claybin)
 
 if(CLAYBIN_TESTS)
   enable_testing()
@@ -142,8 +69,7 @@ if(CLAYBIN_TESTS)
     add_executable(${name} tests/${name}.cpp)
     target_link_libraries(${name} PRIVATE claybin claybin_test_support)
     target_compile_options(${name} PRIVATE
-      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -fno-exceptions -fno-rtti>
-      $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>)
+      -Wall -Wextra -fno-exceptions -fno-rtti)
     add_test(NAME ${name} COMMAND ${name})
   endfunction()
 
@@ -161,22 +87,6 @@ if(CLAYBIN_TESTS)
   claybin_test(net_landlock_test)
   claybin_test(stdin_eof_test)
   claybin_test(shapes_test)
-  claybin_test(windows_backend_test)
-  # the macOS backend's translation. runs on EVERY host, not just a mac --
-  # compile() is pure, so a mistranslation is caught by the linux CI runner
-  # rather than by a user on a laptop.
-  claybin_test(macos_backend_test)
-  # the apply path, which can only be meaningful on a mac: it enters a real
-  # seatbelt sandbox and asserts the walls hold. skips itself elsewhere.
-  claybin_test(macos_live_check)
-  # every escape route out of seatbelt we have tried, each asserting the
-  # canary did not come back. macOS only; skips itself elsewhere.
-  claybin_test(macos_escape_corpus_test)
-  # the windows apply path: a real AppContainer profile, real ACLs, a real
-  # confined child. windows-only, because only a windows host can mean it.
-  if(WIN32)
-    claybin_test(windows_live_check)
-  endif()
   claybin_test(compile_fuzz_test)
 
   # the syscall tables get an extra translation unit: it compiles the aarch64
@@ -186,8 +96,7 @@ if(CLAYBIN_TESTS)
                                     tests/profiles_aarch64.cpp)
   target_link_libraries(syscall_table_test PRIVATE claybin claybin_test_support)
   target_compile_options(syscall_table_test PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -fno-exceptions -fno-rtti>
-    $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>)
+    -Wall -Wextra -fno-exceptions -fno-rtti)
   add_test(NAME syscall_table_test COMMAND syscall_table_test)
 
   # the aarch64 tables have never executed -- no hardware, no cross toolchain --
@@ -208,25 +117,23 @@ if(CLAYBIN_TESTS)
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/x86_audit.sh
                      $<TARGET_FILE:clay_dump_x86>)
   endif()
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    claybin_test(escape_test)
-    claybin_test(escape_corpus_test)
-    claybin_test(mount_test)
-    # the embedder's path: spawn() with a caller-owned pipe and the caller's own
-    # wait. this is what makes claybin a library rather than a subprocess, so it
-    # gets a test of its own.
-    claybin_test(embed_test)
-    claybin_test(cgroup_test)
-    claybin_test(broker_test)
-    # the private-netns handoff: a guest in its own network namespace, and the
-    # listener its setup opened there, accepted from outside.
-    claybin_test(proxy_netns_live)
+  claybin_test(escape_test)
+  claybin_test(escape_corpus_test)
+  claybin_test(mount_test)
+  # the embedder's path: spawn() with a caller-owned pipe and the caller's own
+  # wait. this is what makes claybin a library rather than a subprocess, so it
+  # gets a test of its own.
+  claybin_test(embed_test)
+  claybin_test(cgroup_test)
+  claybin_test(broker_test)
+  # the private-netns handoff: a guest in its own network namespace, and the
+  # listener its setup opened there, accepted from outside.
+  claybin_test(proxy_netns_live)
 
-    # differential conformance against the real bwrap. skips itself when bwrap
-    # is not installed, because the whole point is comparing against it rather
-    # than against our own idea of what it does.
-    add_test(NAME conformance
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance.sh
-                     $<TARGET_FILE:claybin-run>)
-  endif()
+  # differential conformance against the real bwrap. skips itself when bwrap
+  # is not installed, because the whole point is comparing against it rather
+  # than against our own idea of what it does.
+  add_test(NAME conformance
+           COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance.sh
+                   $<TARGET_FILE:claybin-run>)
 endif()

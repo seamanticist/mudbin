@@ -18,7 +18,6 @@
 // inside the arena.
 #include "claybin/plan/plan.hpp"
 
-#if defined(__linux__)
 
 #include <cerrno>
 #include <csignal>
@@ -1636,14 +1635,3 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
 
 }  // namespace clay
 
-#else  // not linux
-
-namespace clay {
-
-Status Plan::apply_range(Phase, Phase, ApplyFds&) const {
-    return std::unexpected(Error{Errc::unsupported, "plan::apply: linux only"});
-}
-
-}  // namespace clay
-
-#endif
