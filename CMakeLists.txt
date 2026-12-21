@@ -86,6 +86,7 @@ if(MUDBIN_TESTS)
   mudbin_test(mask_landlock_test)
   mudbin_test(net_landlock_test)
   mudbin_test(stdin_eof_test)
+  mudbin_test(shepherd_test)
   mudbin_test(shapes_test)
   mudbin_test(compile_fuzz_test)
 
