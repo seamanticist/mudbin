@@ -520,17 +520,24 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                         stop_set |= 1ull << (sig - 1);
                     ::syscall(SYS_rt_sigprocmask, SIG_BLOCK, &stop_set, nullptr, kSigsetBytes);
                     for (;;) {
+                        // pid 1 inherits every orphan in the namespace (a daemon's
+                        // double fork): reap them all, or they stay zombies.
                         int wst = 0;
-                        const pid_t r = ::waitpid(guest, &wst, WNOHANG);
-                        if (r == guest) {
+                        pid_t r;
+                        while ((r = ::waitpid(-1, &wst, WNOHANG)) > 0) {
+                            if (r != guest) continue;
                             if (WIFSIGNALED(wst)) ::_exit(128 + WTERMSIG(wst));
                             ::_exit(WIFEXITED(wst) ? WEXITSTATUS(wst) : 1);
                         }
                         if (r < 0 && errno != EINTR) ::_exit(1);
                         struct timespec tick{0, 200'000'000};
-                        const long sig = ::syscall(SYS_rt_sigtimedwait, &stop_set, nullptr,
+                        siginfo_t info{};
+                        const long sig = ::syscall(SYS_rt_sigtimedwait, &stop_set, &info,
                                                    &tick, kSigsetBytes);
-                        if (sig > 0 && sig != SIGCHLD) ::syscall(SYS_kill, guest, sig);
+                        // a terminal's ^C or hangup (SI_KERNEL) already reached a
+                        // guest that shares its process group: passing it on doubles it.
+                        if (sig > 0 && sig != SIGCHLD && info.si_code != SI_KERNEL)
+                            ::syscall(SYS_kill, guest, sig);
                     }
                 }
             }
