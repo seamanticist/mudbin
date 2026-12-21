@@ -21,8 +21,12 @@
 
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
 #include <fcntl.h>
 #include <linux/filter.h>
+#if __has_include(<linux/landlock.h>)
+#include <linux/landlock.h>   // only to check our own ABI 12 definitions
+#endif
 #include <linux/seccomp.h>
 #include <sched.h>
 #include <sys/mount.h>
@@ -467,25 +471,36 @@ constexpr long kSysLandlockCreateRuleset = 444;
 constexpr long kSysLandlockAddRule = 445;
 constexpr long kSysLandlockRestrictSelf = 446;
 
-// landlock's ruleset attr has GROWN across abi versions: abi 1-3 had only
-// handled_access_fs, abi 4 added handled_access_net, and later abis add more
-// (abi 6 scoping, and beyond). the kernel validates the size argument against
-// what IT knows, so passing sizeof(our struct) means a newer kernel reads a
-// truncated struct and rejects the call.
-//
-// so we declare it generously and pass the size matching the abi we detected,
-// never more than the kernel understands.
+// landlock's ruleset attr at the abi floor (12): the kernel accepts this size
+// exactly, and every field is ours to fill.
 struct LandlockRulesetAttr {
     std::uint64_t handled_access_fs;
     std::uint64_t handled_access_net;
     std::uint64_t scoped;
-    std::uint64_t reserved[3];  // room for abis we do not know about yet
+    std::uint64_t quiet_access_fs;
+    std::uint64_t quiet_access_net;
+    std::uint64_t quiet_scoped;
+    std::uint64_t handled_permissions;
 };
-
-// how many bytes of the attr this abi actually understands.
-constexpr std::size_t ruleset_attr_size() {
-    return 3 * sizeof(std::uint64_t);  // fs + net + scoped
-}
+// LANDLOCK_RULE_NAMESPACE and LANDLOCK_RULE_CAPABILITY share one shape.
+struct LandlockPermAttr {
+    std::uint64_t permissions;
+    std::uint64_t allowed;
+    std::uint64_t quiet;
+};
+constexpr std::uint64_t kLlPermNamespaceUse = 1ull << 0;
+constexpr std::uint64_t kLlPermCapabilityUse = 1ull << 1;
+constexpr int kLandlockRuleCapability = 4;
+#ifdef LANDLOCK_PERMISSION_NAMESPACE_USE
+static_assert(sizeof(LandlockRulesetAttr) == sizeof(struct landlock_ruleset_attr));
+static_assert(offsetof(LandlockRulesetAttr, handled_permissions) ==
+              offsetof(struct landlock_ruleset_attr, handled_permissions));
+static_assert(sizeof(LandlockPermAttr) == sizeof(struct landlock_namespace_attr));
+static_assert(sizeof(LandlockPermAttr) == sizeof(struct landlock_capability_attr));
+static_assert(kLlPermNamespaceUse == LANDLOCK_PERMISSION_NAMESPACE_USE);
+static_assert(kLlPermCapabilityUse == LANDLOCK_PERMISSION_CAPABILITY_USE);
+static_assert(kLandlockRuleCapability == LANDLOCK_RULE_CAPABILITY);
+#endif
 struct LandlockPathBeneathAttr {
     std::uint64_t allowed_access;
     std::int32_t parent_fd;
@@ -711,13 +726,18 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
             attr.handled_access_fs = enf.handled_fs;
             attr.handled_access_net = enf.handled_net;
             attr.scoped = enf.scoped;
-            // the prefix the abi floor knows; newer kernels zero-extend it.
-            std::size_t attr_size = ruleset_attr_size();
+            attr.handled_permissions = kLlPermNamespaceUse | kLlPermCapabilityUse;
             long fd = sys(kSysLandlockCreateRuleset, reinterpret_cast<long>(&attr),
-                          static_cast<long>(attr_size), 0);
+                          static_cast<long>(sizeof attr), 0);
             if (fd < 0) return std::unexpected(Error{Errc::permission_denied,
                                                      "landlock_create_ruleset", errno});
             ll_fd = static_cast<int>(fd);
+            // no namespace rule: no type is allowed. no capability rule when
+            // nothing is kept, since the kernel rejects a rule with an empty set.
+            const LandlockPermAttr keep{kLlPermCapabilityUse, enf.cap_allow, 0};
+            if (keep.allowed != 0 &&
+                sys(kSysLandlockAddRule, ll_fd, kLandlockRuleCapability, reinterpret_cast<long>(&keep), 0) < 0)
+                return std::unexpected(Error{Errc::permission_denied, "landlock_add_rule: capability", errno});
         }
     }
 
@@ -1551,11 +1571,8 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 // hit went unrecorded. LANDLOCK_RESTRICT_SELF_LOG_NEW_EXEC_ON
                 // puts them in the audit log (ausearch -m LANDLOCK_ACCESS)
                 // wherever auditing is on; it costs nothing where it is off.
-                // a kernel that refuses the flag gets the plain call: the wall
-                // matters, the log does not.
                 constexpr unsigned kLogNewExecOn = 1u << 1;
-                long rc = sys(kSysLandlockRestrictSelf, ll_fd, kLogNewExecOn);
-                if (rc < 0) rc = sys(kSysLandlockRestrictSelf, ll_fd, 0);
+                const long rc = sys(kSysLandlockRestrictSelf, ll_fd, kLogNewExecOn);
                 if (rc < 0)
                     return die(Errc::permission_denied, "landlock_restrict_self", errno);
                 sys(SYS_close, ll_fd);
@@ -1566,10 +1583,20 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 DropCapsOp op{};
                 if (!decode(payload, op)) return die(Errc::invalid_policy, "drop_caps", 0);
                 // drop the bounding set so no exec can ever regain a capability.
-                // CAP_LAST_CAP moves with kernels; walk until EINVAL.
+                // CAP_LAST_CAP moves with kernels; walk until EINVAL. without
+                // CAP_SETPCAP there is nothing to drop with (no_new_privs keeps
+                // file caps out); with it, EPERM means a Landlock layer above us
+                // forbids SETPCAP, and a silently kept bounding set is a bug.
+                struct { std::uint32_t version; int pid; } hdr{0x20080522, 0};
+                struct { std::uint32_t eff, perm, inh; } caps[2]{};
+                if (sys(SYS_capget, reinterpret_cast<long>(&hdr), reinterpret_cast<long>(caps)) < 0)
+                    return die(Errc::permission_denied, "drop_caps: capget", errno);
+                if (!(caps[0].eff & (1u << 8 /* CAP_SETPCAP */))) return true;
                 for (int cap = 0; cap <= 63; ++cap) {
                     if (op.keep & (1ull << cap)) continue;
-                    if (::prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) < 0 && errno == EINVAL) break;
+                    if (::prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) == 0) continue;
+                    if (errno == EINVAL) break;
+                    return die(Errc::permission_denied, "drop_caps", errno);
                 }
                 return true;
             }

@@ -20,9 +20,9 @@ namespace mud {
 
 // what the host can actually do. probed once at runtime on linux, but a plain
 // value so tests can describe any kernel, including ones that do not exist.
-// the oldest landlock abi compile() accepts (kernel 7.3). below it, compile()
-// refuses rather than degrades.
-inline constexpr std::uint32_t kLandlockAbiFloor = 11;
+// the oldest landlock abi compile() accepts (kernel 7.4: namespace and
+// capability permissions). below it, compile() refuses rather than degrades.
+inline constexpr std::uint32_t kLandlockAbiFloor = 12;
 
 struct HostCapabilities {
     bool user_namespaces{false};

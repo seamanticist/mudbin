@@ -1443,10 +1443,13 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         scoped |= kLlScopeAbstractUnix;
         scoped |= kLlScopeSignal;
 
+        // abi 12: the guest may create or enter no namespace and use no
+        // capability beyond what the policy keeps, whatever a userns hands it.
+        const std::uint64_t cap_allow = d.keep_caps.without(forbidden_caps()).bits();
         b.op(OpCode::landlock_enforce,
              LandlockEnforceOp{handled,
                                (net_fully_enforced || no_netns_net_wall) ? handled_net : 0,
-                               scoped, host.landlock_abi, 0});
+                               scoped, host.landlock_abi, 0, cap_allow});
 
         // the mechanism names the per-entry form when it ran: still strong
         // (the kernel denies the masked path), but a reader of the report
