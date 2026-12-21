@@ -1627,9 +1627,15 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 // there is no other channel: by this point we are about to exec
                 // and everything else is closed.
                 constexpr unsigned long kFlagNewListener = 8;
+                // 7.4: a brokered call a signal interrupts before the supervisor
+                // received it restarts, instead of failing EINTR in the guest.
+                constexpr unsigned long kFlagRestartBeforeRecv = 1ul << 6;
+#ifdef SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV
+                static_assert(kFlagRestartBeforeRecv == SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV);
+#endif
                 if (op.flags & 1u) {
                     long lfd = sys(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
-                                   static_cast<long>(kFlagNewListener),
+                                   static_cast<long>(kFlagNewListener | kFlagRestartBeforeRecv),
                                    reinterpret_cast<long>(&prog));
                     if (lfd < 0)
                         return die(Errc::permission_denied, "seccomp: new_listener", errno);
