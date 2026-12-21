@@ -197,4 +197,43 @@ constexpr Caps forbidden_caps() {
 
 static_assert(Lattice<Caps>);
 
+// namespace types as authority, in the kernel's own CLONE_NEW* bits: Landlock's
+// LANDLOCK_RULE_NAMESPACE takes exactly these, so no conversion stands between.
+struct NsTypesTag {};
+class NsTypes : public Flags<NsTypesTag, std::uint64_t> {
+    using Base = Flags<NsTypesTag, std::uint64_t>;
+
+  public:
+    using Base::Base;
+    constexpr NsTypes(Base b) : Base(b) {}
+    static constexpr NsTypes nothing() { return NsTypes{Base::nothing()}; }
+    static constexpr NsTypes everything() { return NsTypes{Base::everything()}; }
+    constexpr NsTypes meet(NsTypes o) const { return NsTypes{Base::meet(o)}; }
+};
+
+namespace ns_type {
+inline constexpr NsTypes time{0x00000080ull};
+inline constexpr NsTypes mount{0x00020000ull};
+inline constexpr NsTypes cgroup{0x02000000ull};
+inline constexpr NsTypes uts{0x04000000ull};
+inline constexpr NsTypes ipc{0x08000000ull};
+inline constexpr NsTypes user{0x10000000ull};
+inline constexpr NsTypes pid{0x20000000ull};
+inline constexpr NsTypes net{0x40000000ull};
+inline constexpr NsTypes all{0x7e020080ull};
+}  // namespace ns_type
+
+static_assert(Lattice<NsTypes>);
+// proof: exhaustive -- `all` is exactly the eight types, which are pairwise disjoint.
+static_assert([] {
+    constexpr NsTypes each[] = {ns_type::time, ns_type::mount, ns_type::cgroup, ns_type::uts,
+                                ns_type::ipc, ns_type::user, ns_type::pid, ns_type::net};
+    std::uint64_t seen = 0;
+    for (NsTypes t : each) {
+        if (t.bits() == 0 || (t.bits() & (t.bits() - 1)) != 0 || (seen & t.bits()) != 0) return false;
+        seen |= t.bits();
+    }
+    return seen == ns_type::all.bits();
+}());
+
 }  // namespace mud

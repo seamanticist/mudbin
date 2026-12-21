@@ -685,6 +685,37 @@ int main() {
         CHECK((cap_allow(base().keep_cap(cap_num::sys_admin).seal()) == std::optional<std::uint64_t>{0}));
     }
 
+    // -- setup_needs: what a plan's setup asks of a Landlocked spawner -------
+    {
+        HostCapabilities mountless = HostCapabilities::modern_linux();
+        mountless.mount_namespaces = false;   // as under jibe's harness
+        const auto base = [] {
+            return Policy<Draft>{}.ro_bind("/usr", "/usr").workdir("/").syscall_profile(profiles::compiler());
+        };
+        const NsTypes six = NsTypes{ns_type::user.unsafe_join(ns_type::pid).unsafe_join(ns_type::uts)
+                                        .unsafe_join(ns_type::ipc).unsafe_join(ns_type::cgroup)
+                                        .unsafe_join(ns_type::net)};
+        const Caps admin_pcap = Caps{Caps::of(cap_num::sys_admin).unsafe_join(Caps::of(cap_num::setpcap))};
+        auto none = compile(base().seal(), mountless);
+        auto full = compile(base().connect("", 0).proxied_netns(3128)
+                                .syscall_profile(profiles::compiler_with_network()).seal(), mountless);
+        auto tree = compile(base().seal(), HostCapabilities::modern_linux());
+        CHECK(none.has_value() && full.has_value() && tree.has_value());
+        if (none && full && tree) {
+            const auto n = setup_needs(none->plan), f = setup_needs(full->plan), t = setup_needs(tree->plan);
+            CHECK((n == SetupNeeds{six, admin_pcap}));
+            CHECK((f == SetupNeeds{six, Caps{admin_pcap.unsafe_join(Caps::of(cap_num::net_admin))}}));
+            CHECK((t == SetupNeeds{NsTypes{six.unsafe_join(ns_type::mount)}, admin_pcap}));
+        }
+        // an explicit uid/gid is mapped, then adopted: no extra capability.
+        auto ids = compile(base().uid(0).gid(0).seal(), mountless);
+        CHECK(ids.has_value());
+        if (ids) {
+            CHECK(ids->plan.has(OpCode::set_ids));
+            CHECK((setup_needs(ids->plan) == SetupNeeds{six, admin_pcap}));
+        }
+    }
+
     // -- profiles are sane -------------------------------------------------
     {
         auto p = profiles::base();

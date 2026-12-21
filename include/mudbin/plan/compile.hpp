@@ -149,6 +149,17 @@ struct Compiled {
 // an error the caller has to see.
 Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& host);
 
+// what a plan's setup asks of the process that spawns it: the namespace types
+// it creates and the capabilities it uses before its own Landlock layer. a
+// caller that is itself under Landlock ABI 12 (jibe's harness) allows exactly
+// these, so its commands still start and nothing else does.
+struct SetupNeeds {
+    NsTypes namespaces{};
+    Caps caps{};
+    friend bool operator==(const SetupNeeds&, const SetupNeeds&) = default;
+};
+[[nodiscard]] SetupNeeds setup_needs(const Plan& plan);
+
 // probe the running kernel. the only impure function in this header; on
 // non-linux it reports `none()`.
 HostCapabilities probe_host();

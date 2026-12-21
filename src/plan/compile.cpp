@@ -1650,4 +1650,54 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     return out;
 }
 
+SetupNeeds setup_needs(const Plan& plan) {
+    std::uint64_t ns = 0, caps = 0;
+    const auto use = [&caps](int cap) { caps |= Caps::of(cap).bits(); };
+    plan.for_each([&](OpCode c, std::span<const std::byte> payload) {
+        switch (c) {
+            case OpCode::unshare: {
+                UnshareOp op{};
+                if (!Plan::decode(payload, op)) break;
+                ns |= op.flags & ns_type::all.bits();
+                // a userns alone needs no capability; every other type needs SYS_ADMIN in it.
+                if ((op.flags & ns_type::all.bits()) & ~ns_type::user.bits()) use(cap_num::sys_admin);
+                break;
+            }
+            case OpCode::mount:
+            case OpCode::remount_recursive:
+            case OpCode::pivot_root:
+            case OpCode::pivot_into_newroot:
+            case OpCode::umount:
+            case OpCode::set_hostname: use(cap_num::sys_admin); break;
+            case OpCode::loopback_up: use(cap_num::net_admin); break;
+            case OpCode::drop_caps: use(cap_num::setpcap); break;
+            // set_ids adopts the one id the userns maps, which the process already
+            // holds: no CAP_SETUID/SETGID (measured by abi12_probe).
+            case OpCode::set_ids:
+            // plain file work in a tree the setup owns, or no privilege at all.
+            case OpCode::write_file:
+            case OpCode::mkdir_p:
+            case OpCode::touch:
+            case OpCode::bind_target:
+            case OpCode::symlink_at:
+            case OpCode::write_fd_content:
+            case OpCode::dup2:
+            case OpCode::close_range:
+            case OpCode::chdir:
+            case OpCode::new_session:
+            case OpCode::die_with_parent:
+            case OpCode::set_rlimit:
+            case OpCode::landlock_rule:
+            case OpCode::landlock_rule_nofollow:
+            case OpCode::landlock_net_rule:
+            case OpCode::landlock_enforce:
+            case OpCode::no_new_privs:
+            case OpCode::memory_deny_write_execute:
+            case OpCode::seccomp_install: break;
+        }
+        return true;
+    });
+    return SetupNeeds{NsTypes{ns}, Caps{caps}};
+}
+
 }  // namespace mud

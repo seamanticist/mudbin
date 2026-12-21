@@ -375,51 +375,67 @@ bool trial(const mud::Plan& plan, u64 ns_allow, u64 cap_allow, bool quiet) {
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
-// Greedy: drop each namespace, then each capability, keeping a removal when `true` still runs.
-void minimise(const mud::Plan& plan, const char* label) {
-    std::printf(" plan: %s\n", label);
-    u64 ns = k::kAllNs, caps = (1ull << (k::kLastCap + 1)) - 1;
-    ok(trial(plan, ns, caps, false), "M baseline: every namespace and capability allowed");
-    ok(!trial(plan, 0, 0, true), "M control: nothing allowed fails");
-    for (const auto& [bit, name] : k::kNsNames) {
-        if (trial(plan, ns & ~bit, caps, true)) { ns &= ~bit; continue; }
-        std::printf("  need  namespace %s; without it:\n", name);
-        (void)trial(plan, ns & ~bit, caps, false);
-    }
-    for (int cp = 0; cp <= k::kLastCap; ++cp) {
-        if (trial(plan, ns, caps & ~k::cap(cp), true)) { caps &= ~k::cap(cp); continue; }
-        std::printf("  need  CAP_%s; without it:\n", k::kCapNames[cp]);
-        (void)trial(plan, ns, caps & ~k::cap(cp), false);
-    }
-    ok(trial(plan, ns, caps, false), "M the minimal sets still work");
-    std::printf("  RESULT namespaces:");
+void print_set(const char* label, u64 ns, u64 caps) {
+    std::printf("  %s namespaces:", label);
     for (const auto& [bit, name] : k::kNsNames) if (ns & bit) std::printf(" %s", name);
-    std::printf("\n  RESULT capabilities:");
+    std::printf("; capabilities:");
     for (int cp = 0; cp <= k::kLastCap; ++cp) if (caps & k::cap(cp)) std::printf(" CAP_%s", k::kCapNames[cp]);
     std::printf("\n");
 }
 
+// setup_needs(plan) must be enough (the command runs) and minimal (without any one member it does not).
+void verify(const mud::Plan& plan, const char* label) {
+    std::printf(" plan: %s\n", label);
+    const auto needs = mud::setup_needs(plan);
+    const u64 ns = needs.namespaces.bits(), caps = needs.caps.bits();
+    print_set("setup_needs", ns, caps);
+    ok(trial(plan, k::kAllNs, (1ull << (k::kLastCap + 1)) - 1, false), "M control: runs with everything allowed");
+    ok(trial(plan, ns, caps, false), "M enough: runs with exactly setup_needs");
+    for (const auto& [bit, name] : k::kNsNames) {
+        if (!(ns & bit)) continue;
+        char line[96];
+        std::snprintf(line, sizeof line, "M minimal: fails without namespace %s", name);
+        ok(!trial(plan, ns & ~bit, caps, true), line);
+    }
+    for (int cp = 0; cp <= k::kLastCap; ++cp) {
+        if (!(caps & k::cap(cp))) continue;
+        char line[96];
+        std::snprintf(line, sizeof line, "M minimal: fails without CAP_%s", k::kCapNames[cp]);
+        ok(!trial(plan, ns, caps & ~k::cap(cp), true), line);
+    }
+}
+
 int measure() {
+    using namespace mud::literals;
     auto host = mud::probe_host();
     host.mount_namespaces = false;   // as under jibe's harness
-    host.cgroups = mud::cgroup::Availability::absent;
-    host.cgroup_memory = host.cgroup_pids = host.cgroup_cpu = false;
-    std::printf("  info  host: user %d pid %d net %d uts %d ipc %d cgroupns %d\n", host.user_namespaces,
+    std::printf("  info  host: user %d pid %d net %d uts %d ipc %d cgroupns %d cgroups %d\n", host.user_namespaces,
                 host.pid_namespaces, host.net_namespaces, host.uts_namespaces, host.ipc_namespaces,
-                host.cgroup_namespaces);
+                host.cgroup_namespaces, static_cast<int>(host.cgroups));
     const auto base = [] {
         auto d = mud::Policy<mud::Draft>{}.ro_bind("/usr", "/usr");
         for (const char* p : {"/lib", "/lib64", "/bin"}) d = std::move(d).bind_try(p, p);
         return std::move(d).workdir("/").new_session().die_with_parent();
     };
-    // jibe's network modes: None (empty netns) and the default, a netns whose only way out is a proxy.
-    auto none = mud::compile(base().syscall_profile(mud::profiles::compiler()).seal(), host);
-    auto full = mud::compile(base().connect("", 0).proxied_netns(3128)
-                                 .syscall_profile(mud::profiles::compiler_with_network()).seal(), host);
-    ok(none.has_value() && full.has_value(), "M compiled mountless command plans");
-    if (!none || !full) return g_fail;
-    minimise(none->plan, "network None");
-    minimise(full->plan, "network Full (proxied netns, jibe's default)");
+    auto brokered = mud::profiles::compiler();
+    brokered.notify(41);   // socket: the plan installs a listener; true never calls it
+    struct Case { const char* label; mud::Result<mud::Compiled> c; };
+    Case cases[] = {
+        {"network None", mud::compile(base().syscall_profile(mud::profiles::compiler()).seal(), host)},
+        {"network Full (proxied netns, jibe's default)",
+         mud::compile(base().connect("", 0).proxied_netns(3128)
+                          .syscall_profile(mud::profiles::compiler_with_network()).seal(), host)},
+        {"memory limit (cgroup when delegated)",
+         mud::compile(base().memory(256_MB).syscall_profile(mud::profiles::compiler()).seal(), host)},
+        {"broker (seccomp listener)", mud::compile(base().syscall_profile(brokered).seal(), host)},
+        {"hostname", mud::compile(base().hostname("box").syscall_profile(mud::profiles::compiler()).seal(), host)},
+        {"own uid/gid set", mud::compile(base().uid(::getuid()).gid(::getgid())
+                                             .syscall_profile(mud::profiles::compiler()).seal(), host)},
+    };
+    for (auto& c : cases) {
+        if (!c.c) { ok(false, c.label); continue; }
+        verify(c.c->plan, c.label);
+    }
     return g_fail;
 }
 
@@ -461,7 +477,7 @@ int main() {
 
     std::printf("== T: design C under a harness layer (namespaces USER|NS, caps SYS_ADMIN|SYS_CHROOT)\n");
     int fails = in_child([] { return session(s_root, s_uid, s_gid); });
-    std::printf("== M: what mudbin's command setup needs (one member removed at a time)\n");
+    std::printf("== M: setup_needs(plan) is enough and minimal, under a mountless harness layer\n");
     fails += in_child([] { return measure(); });
 
     std::error_code ec;
