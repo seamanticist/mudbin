@@ -33,6 +33,32 @@ Result<Spawned> spawn(const Plan& plan, const Command& cmd) {
 
 namespace {
 
+// the signals the shepherd collects for the guest; it also collects SIGCHLD to wake for reaping.
+constexpr int kForwardable[] = {SIGTERM, SIGINT, SIGHUP, SIGQUIT};
+
+// whether the shepherd passes `sig` on to the guest. a terminal's ^C, ^\ or
+// hangup (SI_KERNEL) already reached a guest in its process group: passing it on doubles it.
+constexpr bool forwarded(long sig, bool from_kernel) noexcept {
+    if (from_kernel) return false;
+    for (int s : kForwardable)
+        if (sig == s) return true;
+    return false;
+}
+
+// proof: exhaustive -- every value rt_sigtimedwait returns (-1, or 1..64) and both origins.
+constexpr bool forwarded_laws() noexcept {
+    int sent = 0;
+    for (long sig = -1; sig <= 64; ++sig) {
+        if (forwarded(sig, true)) return false;    // a kernel-sent signal never repeats
+        if (!forwarded(sig, false)) continue;
+        if (sig <= 0 || sig == SIGCHLD) return false;
+        ++sent;
+    }
+    return sent == 4 && forwarded(SIGTERM, false) && forwarded(SIGINT, false) &&
+           forwarded(SIGHUP, false) && forwarded(SIGQUIT, false);
+}
+static_assert(forwarded_laws());
+
 // Error::mechanism is a string_view onto a static string. A failure reported
 // by the child arrives as bytes in a buffer, so map it back to the literal it
 // was made from (every mechanism mudbin names is one). Unknown bytes give a
@@ -516,8 +542,8 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                     // the guest unblocks them below, before it execs.
                     constexpr long kSigsetBytes = 8;
                     std::uint64_t stop_set = 0;
-                    for (int sig : {SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGCHLD})
-                        stop_set |= 1ull << (sig - 1);
+                    for (int sig : kForwardable) stop_set |= 1ull << (sig - 1);
+                    stop_set |= 1ull << (SIGCHLD - 1);
                     ::syscall(SYS_rt_sigprocmask, SIG_BLOCK, &stop_set, nullptr, kSigsetBytes);
                     for (;;) {
                         // pid 1 inherits every orphan in the namespace (a daemon's
@@ -534,9 +560,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                         siginfo_t info{};
                         const long sig = ::syscall(SYS_rt_sigtimedwait, &stop_set, &info,
                                                    &tick, kSigsetBytes);
-                        // a terminal's ^C or hangup (SI_KERNEL) already reached a
-                        // guest that shares its process group: passing it on doubles it.
-                        if (sig > 0 && sig != SIGCHLD && info.si_code != SI_KERNEL)
+                        if (forwarded(sig, info.si_code == SI_KERNEL))
                             ::syscall(SYS_kill, guest, sig);
                     }
                 }
