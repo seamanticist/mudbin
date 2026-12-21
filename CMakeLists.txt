@@ -87,6 +87,10 @@ if(MUDBIN_TESTS)
   mudbin_test(net_landlock_test)
   mudbin_test(stdin_eof_test)
   mudbin_test(shepherd_test)
+  # host-only probe for Landlock ABI 12 and the per-command tree; run by hand, not by ctest.
+  add_executable(abi12_probe tests/abi12_probe.cpp)
+  target_link_libraries(abi12_probe PRIVATE mudbin mudbin_test_support)
+  target_compile_options(abi12_probe PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
   mudbin_test(shapes_test)
   mudbin_test(compile_fuzz_test)
 
