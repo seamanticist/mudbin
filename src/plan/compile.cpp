@@ -330,7 +330,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     if (d.redirect_net && wants_net) {
         if (!private_netns || !d.proxy_listener)
             return std::unexpected(Error{Errc::unsupported, "redirected network needs a network namespace", 0});
-        b.op(OpCode::redirect_up, RedirectOp{0});
+        b.op(OpCode::redirect_up, RedirectOp{d.redirect_ipv6 ? 1u : 0u, 0});
     }
 
     if (!wants_net) {

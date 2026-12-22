@@ -614,26 +614,37 @@ void nft_expr_redir(nl::Buf& b, std::uint16_t port) {
     b.end_nest(d);
     b.end_nest(e);
 }
-void nft_expr_reject(nl::Buf& b) {
+void nft_expr_reject(nl::Buf& b, unsigned char port_unreach) {
     const auto e = b.nest(1);
     b.attr_str(1, "reject");
     const auto d = b.nest(2);
     b.attr_be32(1, 0);    // NFT_REJECT_ICMP_UNREACH
-    const unsigned char code = 3;   // ICMP_PORT_UNREACH: a connected UDP socket sees ECONNREFUSED
-    b.attr(2, &code, 1);
+    b.attr(2, &port_unreach, 1);   // a connected UDP socket sees ECONNREFUSED
     b.end_nest(d);
     b.end_nest(e);
 }
 
+// what differs between the two tables: where the addresses sit in the network
+// header, what "loopback" looks like there, and the ICMP code for a refusal.
+struct Family {
+    unsigned char nfproto;
+    std::uint32_t saddr, daddr, len;   // payload offsets and how much is compared
+    unsigned char loopback[16];
+    unsigned char port_unreach;
+};
+// v4: the first byte (127/8); v6: the whole of ::1.
+constexpr Family kV4{2, 12, 16, 1, {127}, 3};
+constexpr Family kV6{10, 8, 24, 16, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 4};
+
 std::uint32_t g_nl_seq = 1;
-std::size_t nft_begin(nl::Buf& b, std::uint16_t msg, std::uint16_t flags) {
+std::size_t nft_begin(nl::Buf& b, const Family& f, std::uint16_t msg, std::uint16_t flags) {
     const auto at = b.begin_msg(static_cast<std::uint16_t>((10 << 8) | msg), flags, g_nl_seq++);
-    const unsigned char gen[4] = {2 /* NFPROTO_IPV4 */, 0, 0, 0};
+    const unsigned char gen[4] = {f.nfproto, 0, 0, 0};
     b.put(gen, sizeof gen);
     return at;
 }
-void nft_chain(nl::Buf& b, const char* name, const char* type, std::int32_t priority) {
-    const auto m = nft_begin(b, 3, nl::kRequest | nl::kAck | nl::kCreate);
+void nft_chain(nl::Buf& b, const Family& f, const char* name, const char* type, std::int32_t priority) {
+    const auto m = nft_begin(b, f, 3, nl::kRequest | nl::kAck | nl::kCreate);
     b.attr_str(1, "jibe");
     b.attr_str(3, name);
     const auto h = b.nest(4);
@@ -645,8 +656,8 @@ void nft_chain(nl::Buf& b, const char* name, const char* type, std::int32_t prio
 }
 // one rule: expressions written by `body` into NFTA_RULE_EXPRESSIONS.
 template <class Body>
-void nft_rule(nl::Buf& b, const char* chain, Body body) {
-    const auto m = nft_begin(b, 6, nl::kRequest | nl::kAck | nl::kCreate | nl::kAppend);
+void nft_rule(nl::Buf& b, const Family& f, const char* chain, Body body) {
+    const auto m = nft_begin(b, f, 6, nl::kRequest | nl::kAck | nl::kCreate | nl::kAppend);
     b.attr_str(1, "jibe");
     b.attr_str(2, chain);
     const auto x = b.nest(4);
@@ -655,12 +666,58 @@ void nft_rule(nl::Buf& b, const char* chain, Body body) {
     b.end_msg(m);
 }
 
-// the rules, in the guest's netns. TCP to anything but its own loopback goes
-// to the listener, and so does TCP DNS; UDP DNS goes to the DNS socket; other
-// UDP off the loopback is refused at once (QUIC falls back to TCP).
-NlFail nft_redirect(std::uint16_t tcp_port, std::uint16_t dns_port) {
+// one family's table, 7 acknowledged messages. TCP to anything but the guest's
+// own loopback goes to the listener, and so does TCP DNS; UDP DNS goes to the
+// DNS socket; other UDP off the loopback is refused at once (QUIC falls back to TCP).
+void nft_table(nl::Buf& b, const Family& f, std::uint16_t tcp_port, std::uint16_t dns_port) {
+    const unsigned char tcp = 6, udp = 17, dns[2] = {0, 53};
+    {
+        const auto m = nft_begin(b, f, 0, nl::kRequest | nl::kAck | nl::kCreate);
+        b.attr_str(1, "jibe");
+        b.end_msg(m);
+    }
+    nft_chain(b, f, "nat", "nat", -100);
+    nft_chain(b, f, "udp", "filter", -150);   // before nat: it sees the original port
+    constexpr std::uint32_t kNetwork = 1, kTransport = 2, kEq = 0, kNeq = 1;
+    nft_rule(b, f, "nat", [&] {
+        nft_expr_meta_l4proto(b);
+        nft_expr_cmp(b, kEq, &tcp, 1);
+        nft_expr_payload(b, kTransport, 2, 2);
+        nft_expr_cmp(b, kEq, dns, 2);
+        nft_expr_redir(b, tcp_port);
+    });
+    nft_rule(b, f, "nat", [&] {
+        nft_expr_meta_l4proto(b);
+        nft_expr_cmp(b, kEq, &tcp, 1);
+        nft_expr_payload(b, kNetwork, f.daddr, f.len);
+        nft_expr_cmp(b, kNeq, f.loopback, f.len);
+        nft_expr_redir(b, tcp_port);
+    });
+    nft_rule(b, f, "nat", [&] {
+        nft_expr_meta_l4proto(b);
+        nft_expr_cmp(b, kEq, &udp, 1);
+        nft_expr_payload(b, kTransport, 2, 2);
+        nft_expr_cmp(b, kEq, dns, 2);
+        nft_expr_redir(b, dns_port);
+    });
+    nft_rule(b, f, "udp", [&] {
+        nft_expr_meta_l4proto(b);
+        nft_expr_cmp(b, kEq, &udp, 1);
+        nft_expr_payload(b, kTransport, 2, 2);
+        nft_expr_cmp(b, kNeq, dns, 2);
+        nft_expr_payload(b, kNetwork, f.daddr, f.len);
+        nft_expr_cmp(b, kNeq, f.loopback, f.len);
+        // the DNS socket's replies still carry its loopback source here (the
+        // source is restored at post-routing); the guest's own UDP never does.
+        nft_expr_payload(b, kNetwork, f.saddr, f.len);
+        nft_expr_cmp(b, kNeq, f.loopback, f.len);
+        nft_expr_reject(b, f.port_unreach);
+    });
+}
+
+// both tables in one batch, so the kernel takes all of it or none.
+NlFail nft_redirect(std::uint16_t tcp_port, std::uint16_t dns_port, bool ipv6) {
     nl::Buf b;
-    const unsigned char tcp = 6, udp = 17, lo = 127, dns[2] = {0, 53};
     auto batch = [&](std::uint16_t type) {
         const auto at = b.begin_msg(type, nl::kRequest, g_nl_seq++);
         const unsigned char gen[4] = {0, 0, 0, 10};   // AF_UNSPEC, v0, res_id NFNL_SUBSYS_NFTABLES (be16)
@@ -668,54 +725,15 @@ NlFail nft_redirect(std::uint16_t tcp_port, std::uint16_t dns_port) {
         b.end_msg(at);
     };
     batch(16);   // NFNL_MSG_BATCH_BEGIN
-    {
-        const auto m = nft_begin(b, 0, nl::kRequest | nl::kAck | nl::kCreate);
-        b.attr_str(1, "jibe");
-        b.end_msg(m);
-    }
-    nft_chain(b, "nat", "nat", -100);
-    nft_chain(b, "udp", "filter", -150);   // before nat: it sees the original port
-    constexpr std::uint32_t kNetwork = 1, kTransport = 2, kEq = 0, kNeq = 1;
-    nft_rule(b, "nat", [&] {
-        nft_expr_meta_l4proto(b);
-        nft_expr_cmp(b, kEq, &tcp, 1);
-        nft_expr_payload(b, kTransport, 2, 2);
-        nft_expr_cmp(b, kEq, dns, 2);
-        nft_expr_redir(b, tcp_port);
-    });
-    nft_rule(b, "nat", [&] {
-        nft_expr_meta_l4proto(b);
-        nft_expr_cmp(b, kEq, &tcp, 1);
-        nft_expr_payload(b, kNetwork, 16, 1);   // first byte of the destination
-        nft_expr_cmp(b, kNeq, &lo, 1);
-        nft_expr_redir(b, tcp_port);
-    });
-    nft_rule(b, "nat", [&] {
-        nft_expr_meta_l4proto(b);
-        nft_expr_cmp(b, kEq, &udp, 1);
-        nft_expr_payload(b, kTransport, 2, 2);
-        nft_expr_cmp(b, kEq, dns, 2);
-        nft_expr_redir(b, dns_port);
-    });
-    nft_rule(b, "udp", [&] {
-        nft_expr_meta_l4proto(b);
-        nft_expr_cmp(b, kEq, &udp, 1);
-        nft_expr_payload(b, kTransport, 2, 2);
-        nft_expr_cmp(b, kNeq, dns, 2);
-        nft_expr_payload(b, kNetwork, 16, 1);
-        nft_expr_cmp(b, kNeq, &lo, 1);
-        // the DNS socket's replies still carry its loopback source here (the
-        // source is restored at post-routing); the guest's own UDP never does.
-        nft_expr_payload(b, kNetwork, 12, 1);
-        nft_expr_cmp(b, kNeq, &lo, 1);
-        nft_expr_reject(b);
-    });
+    nft_table(b, kV4, tcp_port, dns_port);
+    if (ipv6) nft_table(b, kV6, tcp_port, dns_port);
     batch(17);   // NFNL_MSG_BATCH_END
-    return nl_exchange(12 /* NETLINK_NETFILTER */, b, 7, "redirect: nftables");
+    return nl_exchange(12 /* NETLINK_NETFILTER */, b, ipv6 ? 14 : 7, "redirect: nftables");
 }
 
-// the uplink: a dummy device, up, 10.0.2.15/24, and the IPv4 default route.
-NlFail uplink_up() {
+// the uplink: a dummy device, up, 10.0.2.15/24 and the IPv4 default route; with
+// ipv6, fd00:6a62::15/64 (no duplicate detection, usable at once) and ::/0.
+NlFail uplink_up(bool ipv6) {
     constexpr std::uint16_t kNew = nl::kRequest | nl::kAck | nl::kCreate | nl::kExcl;
     {
         nl::Buf b;
@@ -742,26 +760,33 @@ NlFail uplink_up() {
         if (rc < 0) return {"redirect: ifindex", e};
         index = ifr.index;
     }
-    const unsigned char addr[4] = {10, 0, 2, 15};
-    {
-        nl::Buf b;
-        const auto m = b.begin_msg(20 /* RTM_NEWADDR */, kNew, g_nl_seq++);
-        struct { unsigned char family, prefix, flags, scope; std::int32_t index; } ifa{2, 24, 0, 0, index};
-        b.put(&ifa, sizeof ifa);
-        b.attr(2, addr, sizeof addr);   // IFA_LOCAL
-        b.attr(1, addr, sizeof addr);   // IFA_ADDRESS
-        b.end_msg(m);
-        if (const auto f = nl_exchange(0, b, 1, "redirect: address"); f.mech) return f;
-    }
-    {
-        nl::Buf b;
-        const auto m = b.begin_msg(24 /* RTM_NEWROUTE */, kNew, g_nl_seq++);
-        // AF_INET, default, main table, static, link scope, unicast
-        const unsigned char rtm[12] = {2, 0, 0, 0, 254, 4, 253, 1, 0, 0, 0, 0};
-        b.put(rtm, sizeof rtm);
-        b.attr(4, &index, sizeof index);   // RTA_OIF
-        b.end_msg(m);
-        if (const auto f = nl_exchange(0, b, 1, "redirect: route"); f.mech) return f;
+    const unsigned char v4[4] = {10, 0, 2, 15};
+    const unsigned char v6[16] = {0xfd, 0, 0x6a, 0x62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x15};
+    struct Addr { unsigned char family, prefix, flags; const unsigned char* bytes; std::size_t len; };
+    const Addr addrs[2] = {{2, 24, 0, v4, sizeof v4}, {10, 64, 0x02 /* IFA_F_NODAD */, v6, sizeof v6}};
+    for (std::size_t k = 0; k < (ipv6 ? 2u : 1u); ++k) {
+        const Addr& a = addrs[k];
+        {
+            nl::Buf b;
+            const auto m = b.begin_msg(20 /* RTM_NEWADDR */, kNew, g_nl_seq++);
+            struct { unsigned char family, prefix, flags, scope; std::int32_t index; } ifa{a.family, a.prefix, a.flags, 0, index};
+            b.put(&ifa, sizeof ifa);
+            b.attr(2, a.bytes, a.len);   // IFA_LOCAL
+            b.attr(1, a.bytes, a.len);   // IFA_ADDRESS
+            b.end_msg(m);
+            if (const auto f = nl_exchange(0, b, 1, "redirect: address"); f.mech) return f;
+        }
+        {
+            nl::Buf b;
+            const auto m = b.begin_msg(24 /* RTM_NEWROUTE */, kNew, g_nl_seq++);
+            // default, main table, static, unicast; link scope for v4, universe for v6
+            const unsigned char rtm[12] = {a.family, 0, 0, 0, 254, 4, static_cast<unsigned char>(a.family == 2 ? 253 : 0), 1,
+                                           0, 0, 0, 0};
+            b.put(rtm, sizeof rtm);
+            b.attr(4, &index, sizeof index);   // RTA_OIF
+            b.end_msg(m);
+            if (const auto f = nl_exchange(0, b, 1, "redirect: route"); f.mech) return f;
+        }
     }
     return {nullptr, 0};
 }
@@ -1705,13 +1730,42 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                     return die(Errc::io_error, "redirect: dns socket", e);
                 }
                 const std::uint16_t dns_port = static_cast<std::uint16_t>(((sa.port & 0xff) << 8) | (sa.port >> 8));
-                NlFail f = uplink_up();
-                if (!f.mech) f = nft_redirect(fds.proxy_port, dns_port);
-                if (f.mech) {
+                // IPv6: the same two ports on ::1, where the ip6 table redirects.
+                // v6-only, so they never see the IPv4 traffic the first two take.
+                long v6[2] = {-1, -1};
+                auto close_all = [&] {
                     sys(SYS_close, dfd);
+                    for (long fd : v6) if (fd >= 0) sys(SYS_close, fd);
+                };
+                if (op.ipv6) {
+                    const std::uint16_t ports[2] = {fds.proxy_port, dns_port};
+                    const long types[2] = {1 /* SOCK_STREAM */, 2 /* SOCK_DGRAM */};
+                    for (int k = 0; k < 2; ++k) {
+                        struct { std::uint16_t family, port; std::uint32_t flow; unsigned char addr[16]; std::uint32_t scope; }
+                            a6{10, static_cast<std::uint16_t>((ports[k] >> 8) | ((ports[k] & 0xff) << 8)), 0, {}, 0};
+                        a6.addr[15] = 1;
+                        const int one = 1;
+                        v6[k] = sys(SYS_socket, 10 /* AF_INET6 */, types[k] | 0x80000, 0);
+                        if (v6[k] < 0 ||
+                            sys(SYS_setsockopt, v6[k], 41 /* IPPROTO_IPV6 */, 26 /* IPV6_V6ONLY */,
+                                reinterpret_cast<long>(&one), sizeof one) < 0 ||
+                            sys(SYS_bind, v6[k], reinterpret_cast<long>(&a6), sizeof a6) < 0 ||
+                            (k == 0 && sys(SYS_listen, v6[k], 128) < 0)) {
+                            const int e = errno;
+                            close_all();
+                            return die(Errc::io_error, "redirect: ipv6 socket", e);
+                        }
+                    }
+                }
+                NlFail f = uplink_up(op.ipv6 != 0);
+                if (!f.mech) f = nft_redirect(fds.proxy_port, dns_port, op.ipv6 != 0);
+                if (f.mech) {
+                    close_all();
                     return die(Errc::permission_denied, f.mech, f.err);
                 }
                 fds.dns_fd = static_cast<int>(dfd);
+                fds.proxy6_fd = static_cast<int>(v6[0]);
+                fds.dns6_fd = static_cast<int>(v6[1]);
                 return true;
             }
             case OpCode::loopback_up: {

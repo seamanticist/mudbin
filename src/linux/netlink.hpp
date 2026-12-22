@@ -14,7 +14,7 @@ inline constexpr std::uint16_t kRequest = 0x1, kAck = 0x4, kExcl = 0x200, kCreat
 inline constexpr std::uint16_t kMsgError = 2;
 
 struct Buf {
-    alignas(4) unsigned char data[2048];
+    alignas(4) unsigned char data[8192];   // both nftables tables go in one batch
     std::size_t len = 0;
     bool overflow = false;
 

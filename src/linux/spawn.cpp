@@ -112,6 +112,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "landlock_tree_rule",
         "redirect: address",
         "redirect: dns socket",
+        "redirect: ipv6 socket",
         "redirect: ifindex",
         "redirect: nftables",
         "redirect: no listener",
@@ -445,11 +446,11 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
             }
             iov.iov_base = payload;
             iov.iov_len = sizeof payload;
-            // with redirect_up, its DNS socket rides along as a second descriptor.
-            const int sent_fds[2] = {pfd, afds.dns_fd};
-            const std::size_t nfds = afds.dns_fd >= 0 ? 2 : 1;
+            // with redirect_up its sockets ride along: DNS, then with IPv6 the ::1 pair.
+            const int sent_fds[4] = {pfd, afds.dns_fd, afds.proxy6_fd, afds.dns6_fd};
+            const std::size_t nfds = afds.dns_fd < 0 ? 1 : afds.proxy6_fd < 0 ? 2 : 4;
             union {
-                char buf[CMSG_SPACE(2 * sizeof(int))];
+                char buf[CMSG_SPACE(4 * sizeof(int))];
                 struct cmsghdr align;
             } u{};
             struct msghdr msg{};
@@ -855,7 +856,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
     }
     int received_fd = -1;
     int proxy_fd = -1;
-    int dns_fd = -1;
+    int dns_fd = -1, proxy6_fd = -1, dns6_fd = -1;
     std::uint16_t proxy_port = 0;
     std::uint64_t proxy_netns_ino = 0;
     ssize_t n;
@@ -869,7 +870,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         piov.iov_base = tag;
         piov.iov_len = sizeof tag;
         union {
-            char buf[CMSG_SPACE(2 * sizeof(int))];
+            char buf[CMSG_SPACE(4 * sizeof(int))];
             struct cmsghdr align;
         } pu{};
         struct msghdr pmsg{};
@@ -889,10 +890,14 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
             if (pn == sizeof tag && !(pmsg.msg_flags & MSG_CTRUNC))
                 if (struct cmsghdr* cm = CMSG_FIRSTHDR(&pmsg);
                     cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
-                    (cm->cmsg_len == CMSG_LEN(sizeof proxy_fd) || cm->cmsg_len == CMSG_LEN(2 * sizeof proxy_fd))) {
-                    std::memcpy(&proxy_fd, CMSG_DATA(cm), sizeof proxy_fd);
-                    if (cm->cmsg_len == CMSG_LEN(2 * sizeof proxy_fd))
-                        std::memcpy(&dns_fd, CMSG_DATA(cm) + sizeof proxy_fd, sizeof dns_fd);
+                    (cm->cmsg_len == CMSG_LEN(sizeof(int)) || cm->cmsg_len == CMSG_LEN(2 * sizeof(int)) ||
+                     cm->cmsg_len == CMSG_LEN(4 * sizeof(int)))) {
+                    int got[4] = {-1, -1, -1, -1};
+                    std::memcpy(got, CMSG_DATA(cm), cm->cmsg_len - CMSG_LEN(0));
+                    proxy_fd = got[0];
+                    dns_fd = got[1];
+                    proxy6_fd = got[2];
+                    dns6_fd = got[3];
                     proxy_port = static_cast<std::uint16_t>(
                         (static_cast<unsigned char>(tag[1])) |
                         (static_cast<unsigned char>(tag[2]) << 8));
@@ -935,7 +940,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
 
     if (received_fd >= 0 && n == 1)
         return Spawned{static_cast<int>(pid), pidfd, received_fd, proxy_fd, proxy_port,
-                       proxy_netns_ino, dns_fd};
+                       proxy_netns_ino, dns_fd, proxy6_fd, dns6_fd};
 
     if (n == static_cast<ssize_t>(sizeof f)) {
         // the child told us why. reap it so we do not leave a zombie, then
@@ -944,14 +949,15 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         ::waitpid(static_cast<pid_t>(pid), &status, 0);
         if (pidfd >= 0) ::close(pidfd);
         if (proxy_fd >= 0) ::close(proxy_fd);
-        if (dns_fd >= 0) ::close(dns_fd);
+        for (int fd : {dns_fd, proxy6_fd, dns6_fd}) if (fd >= 0) ::close(fd);
         f.mech[sizeof(f.mech) - 1] = '\0';
         return std::unexpected(Error{f.stage == 0 ? static_cast<Errc>(f.code) : Errc::spawn_failed,
                                      f.stage == 0 ? static_mechanism(f.mech) : "execve",
                                      f.sys_errno});
     }
 
-    return Spawned{static_cast<int>(pid), pidfd, -1, proxy_fd, proxy_port, proxy_netns_ino, dns_fd};
+    return Spawned{static_cast<int>(pid), pidfd, -1, proxy_fd, proxy_port, proxy_netns_ino, dns_fd, proxy6_fd,
+                   dns6_fd};
 }
 
 }  // namespace mud

@@ -167,9 +167,10 @@ enum class OpCode : std::uint16_t {
     // view, and a walk up from a file in the tree never reaches them.
     landlock_tree_rule,
     // in the guest's own netns, after loopback_up opened the proxy listener: a
-    // dummy uplink with an IPv4 default route, and nftables rules that redirect
-    // every TCP connection to that listener and DNS (UDP 53) to a datagram
-    // socket opened here (ApplyFds::dns_fd). other UDP is rejected at once.
+    // dummy uplink with default routes, and nftables rules that redirect every
+    // TCP connection to that listener and DNS (UDP 53) to a datagram socket
+    // opened here (ApplyFds::dns_fd; IPv6: proxy6_fd, dns6_fd on ::1). other
+    // UDP is rejected at once.
     redirect_up,
 };
 
@@ -428,8 +429,11 @@ struct ApplyFds {
     // the netns inode the listener was bound in, for the "bound somewhere
     // unreachable" diagnosis.
     std::uint64_t proxy_netns_ino = 0;
-    // redirect_up's DNS socket, handed over with the proxy listener.
+    // redirect_up's DNS socket and, with IPv6, the ::1 listener and DNS
+    // socket; handed over with the proxy listener.
     int dns_fd = -1;
+    int proxy6_fd = -1;
+    int dns6_fd = -1;
 };
 struct SetHostnameOp {
     Ref name;
@@ -441,7 +445,8 @@ struct LoopbackOp {
     std::uint32_t port;   // 0 = let the kernel choose
 };
 struct RedirectOp {
-    std::uint64_t _reserved;
+    std::uint32_t ipv6;   // also the ip6 table, ::/0 and the ::1 sockets
+    std::uint32_t _pad;
 };
 struct ChdirOp {
     Ref path;

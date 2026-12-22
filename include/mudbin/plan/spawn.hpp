@@ -92,6 +92,9 @@ struct Spawned {
     // redirected_netns: the guest's DNS (UDP 53) arrives here, a datagram socket
     // the CALLER owns. reply with sendto to the sender; -1 otherwise.
     int dns_fd{-1};
+    // and with IPv6: the listener and DNS socket on the guest's ::1.
+    int proxy6_listen_fd{-1};
+    int dns6_fd{-1};
 };
 
 // fork, apply the plan in the child, exec. returns in the parent only.

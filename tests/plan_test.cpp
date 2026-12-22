@@ -974,6 +974,19 @@ int main() {
         // nothing allowed: an empty netns, no uplink
         auto empty = compile(pol().redirected_netns().seal(), HostCapabilities::modern_linux());
         CHECK((empty && !empty->plan.has(OpCode::redirect_up)));
+        // IPv6 only when asked: the supervisor must be able to dial it
+        auto ipv6 = [&](bool want) {
+            std::uint32_t got = 2;
+            if (auto cc = compile(pol().connect("", 443).redirected_netns(want).seal(), HostCapabilities::modern_linux()))
+                cc->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                    RedirectOp op{};
+                    if (code == OpCode::redirect_up && Plan::decode(payload, op)) got = op.ipv6;
+                    return true;
+                });
+            return got;
+        };
+        CHECK(ipv6(false) == 0);
+        CHECK(ipv6(true) == 1);
     }
 
     // -- profiles are sane -------------------------------------------------

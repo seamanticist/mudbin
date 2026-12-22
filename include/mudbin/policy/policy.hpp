@@ -162,8 +162,11 @@ struct PolicyData {
 
     // with proxy_listener: the guest's TCP needs no proxy settings. every
     // connection is redirected to the listener, and DNS to a second socket;
-    // the supervisor reads where each was going (SO_ORIGINAL_DST). IPv4 only.
+    // the supervisor reads where each was going (SO_ORIGINAL_DST). IPv6 too
+    // when redirect_ipv6: ask for it only if the supervisor can dial IPv6, or the
+    // guest sees connections accepted and then reset instead of falling back.
     bool redirect_net{false};
+    bool redirect_ipv6{false};
 
     // the fallback when there is NO network namespace to put the guest in.
     //
@@ -267,6 +270,7 @@ struct PolicyData {
         r.proxy_listener = proxy_listener && o.proxy_listener;
         r.proxy_port = proxy_port ? proxy_port : o.proxy_port;
         r.redirect_net = redirect_net && o.redirect_net;
+        r.redirect_ipv6 = redirect_ipv6 && o.redirect_ipv6;
         // the host-side fallback is a channel too: both must offer the same one.
         r.host_proxy_port = host_proxy_port == o.host_proxy_port ? host_proxy_port : 0;
         // hardening: whichever side wants it, wins.
@@ -614,10 +618,11 @@ class Policy<Draft> {
         return std::move(*this);
     }
     // proxied_netns, transparent: see PolicyData::redirect_net.
-    Policy&& redirected_netns() && {
+    Policy&& redirected_netns(bool ipv6 = false) && {
         data_.netns_with_loopback = true;
         data_.proxy_listener = true;
         data_.redirect_net = true;
+        data_.redirect_ipv6 = ipv6;
         return std::move(*this);
     }
     // see PolicyData::host_proxy_port: where the supervisor's proxy listens on
