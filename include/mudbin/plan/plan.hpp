@@ -459,10 +459,11 @@ struct LandlockEnforceOp {
     std::uint64_t scoped;
     std::uint32_t abi;          // the abi we compiled for
     std::uint32_t _pad;
-    // abi 12: the capabilities the guest may use. namespace and capability
-    // use are always handled; no namespace type is ever allowed, and zero here
-    // means no capability either, whatever the guest later gains in a userns.
+    // abi 12: the capabilities and namespace types (CLONE_NEW* bits) the guest
+    // may use. both are always handled; zero means none, whatever the guest
+    // later gains in a userns. only Policy::delegate allows a namespace type.
     std::uint64_t cap_allow;
+    std::uint64_t ns_allow;
 };
 struct DropCapsOp {
     std::uint64_t keep;  // bounding-set bits to retain; normally 0

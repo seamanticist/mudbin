@@ -3,7 +3,8 @@
 the sandbox for [jibe](https://github.com/seamanticist/jibe): a Linux-only fork of
 [claybin](https://github.com/xibe-ai/claybin) at 87482cd. it requires landlock
 abi 12 (kernel 7.4) or newer: every guest runs with no namespace and no
-capability beyond what its policy keeps.
+capability beyond what its policy keeps or delegates (`Policy::delegate`, for a
+guest that spawns sandboxes of its own).
 
 a drop-in replacement for [bubblewrap](https://github.com/containers/bubblewrap),
 and the authority compiler underneath it.

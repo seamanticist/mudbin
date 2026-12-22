@@ -92,7 +92,7 @@ int main() {
         // syscalls landlock setup needs.
         PlanBuilder b;
         b.op(OpCode::seccomp_install, SeccompInstallOp{Ref{0, 0}, 0, 0});
-        b.op(OpCode::landlock_enforce, LandlockEnforceOp{0, 0, 1, 0, 0, 0});
+        b.op(OpCode::landlock_enforce, LandlockEnforceOp{0, 0, 1, 0, 0, 0, 0});
         auto plan = std::move(b).build();
         CHECK(!plan.has_value());
         CHECK(plan.error().code == Errc::invalid_policy);
@@ -102,7 +102,7 @@ int main() {
         // subtle: landlock_restrict_self returns a bare EPERM when nnp is
         // unset, which surfaces much later as EACCES from execve.
         PlanBuilder b;
-        b.op(OpCode::landlock_enforce, LandlockEnforceOp{0, 0, 1, 0, 0, 0});
+        b.op(OpCode::landlock_enforce, LandlockEnforceOp{0, 0, 1, 0, 0, 0, 0});
         b.op(OpCode::no_new_privs, NoNewPrivsOp{0});
         auto plan = std::move(b).build();
         CHECK(!plan.has_value());
@@ -113,7 +113,7 @@ int main() {
         b.op(OpCode::unshare, UnshareOp{0});
         b.op(OpCode::chdir, ChdirOp{b.intern("/")});
         b.op(OpCode::no_new_privs, NoNewPrivsOp{0});
-        b.op(OpCode::landlock_enforce, LandlockEnforceOp{0, 0, 1, 0, 0, 0});
+        b.op(OpCode::landlock_enforce, LandlockEnforceOp{0, 0, 1, 0, 0, 0, 0});
         b.op(OpCode::seccomp_install, SeccompInstallOp{Ref{0, 0}, 0, 0});
         auto plan = std::move(b).build();
         CHECK(plan.has_value());
@@ -689,6 +689,39 @@ int main() {
                std::optional<std::uint64_t>{Caps::of(cap_num::net_bind_service).bits()}));
         // a forbidden capability is refused at the builder and masked again here.
         CHECK((cap_allow(base().keep_cap(cap_num::sys_admin).seal()) == std::optional<std::uint64_t>{0}));
+
+        // delegate: exactly the given setup needs reach the layer, forbidden caps included.
+        auto ns_allow = [](Policy<Sealed> pol) -> std::optional<std::uint64_t> {
+            auto c = compile(pol, HostCapabilities::modern_linux());
+            if (!c) return std::nullopt;
+            std::optional<std::uint64_t> out;
+            c->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                if (code != OpCode::landlock_enforce) return true;
+                LandlockEnforceOp op{};
+                if (Plan::decode(payload, op)) out = op.ns_allow;
+                return false;
+            });
+            return out;
+        };
+        const NsTypes ns{ns_type::user.bits() | ns_type::mount.bits()};
+        const Caps caps{Caps::of(cap_num::sys_admin).bits() | Caps::of(cap_num::sys_chroot).bits()};
+        CHECK((ns_allow(base().seal()) == std::optional<std::uint64_t>{0}));
+        CHECK((ns_allow(base().delegate(ns, caps).seal()) == std::optional<std::uint64_t>{ns.bits()}));
+        CHECK((cap_allow(base().delegate(ns, caps).seal()) == std::optional<std::uint64_t>{caps.bits()}));
+        // bits outside the CLONE_NEW* set are not namespace types and never reach the kernel.
+        CHECK((ns_allow(base().delegate(NsTypes::everything(), Caps::nothing()).seal()) ==
+               std::optional<std::uint64_t>{ns_type::all.bits()}));
+        // delegating is not keeping: the bounding set is still dropped.
+        auto c = compile(base().delegate(ns, caps).seal(), HostCapabilities::modern_linux());
+        std::optional<std::uint64_t> keep;
+        if (c)
+            c->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                if (code != OpCode::drop_caps) return true;
+                DropCapsOp op{};
+                if (Plan::decode(payload, op)) keep = op.keep;
+                return false;
+            });
+        CHECK((keep == std::optional<std::uint64_t>{0}));
     }
 
     // -- setup_needs: what a plan's setup asks of a Landlocked spawner -------

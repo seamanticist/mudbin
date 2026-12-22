@@ -108,6 +108,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "landlock: rule before enforce",
         "landlock_add_rule",
         "landlock_add_rule: capability",
+        "landlock_add_rule: namespace",
         "landlock_net",
         "landlock_net: no ruleset",
         "landlock_net_rule",

@@ -188,6 +188,12 @@ struct PolicyData {
     // because flatpak occasionally needs CAP_NET_BIND_SERVICE and similar.
     Caps keep_caps{Caps::nothing()};
 
+    // what the guest may hand to sandboxes it creates itself (a harness that
+    // spawns mudbin commands): the namespace types and capabilities its Landlock
+    // layer allows. never the bounding set: these exist only in a userns it makes.
+    NsTypes delegate_ns{NsTypes::nothing()};
+    Caps delegate_caps{Caps::nothing()};
+
     // the uid/gid the guest runs as inside its user namespace. unset means
     // "map our own id to itself", which is what a sandbox almost always wants.
     std::uint32_t uid{kUnsetId};
@@ -262,6 +268,8 @@ struct PolicyData {
         // capabilities are authority, so this is a real meet: a capability
         // survives only if BOTH sides kept it.
         r.keep_caps = keep_caps.meet(o.keep_caps);
+        r.delegate_ns = delegate_ns.meet(o.delegate_ns);
+        r.delegate_caps = delegate_caps.meet(o.delegate_caps);
         r.uid = uid;
         r.gid = gid;
         r.as_pid_1 = as_pid_1 && o.as_pid_1;
@@ -277,7 +285,8 @@ struct PolicyData {
                syscalls.subsumes(o.syscalls) &&
                (!o.syscalls_i386 || (syscalls_i386 && syscalls_i386->subsumes(*o.syscalls_i386))) &&
                proc.subsumes(o.proc) &&
-               keep_caps.subsumes(o.keep_caps) && isolation <= o.isolation;
+               keep_caps.subsumes(o.keep_caps) && delegate_ns.subsumes(o.delegate_ns) &&
+               delegate_caps.subsumes(o.delegate_caps) && isolation <= o.isolation;
     }
 
     friend bool operator==(const PolicyData&, const PolicyData&) = default;
@@ -632,6 +641,17 @@ class Policy<Draft> {
     }
     Policy&& drop_all_caps() && {
         data_.keep_caps = Caps::nothing();
+        return std::move(*this);
+    }
+
+    // let the guest build sandboxes of its own: its Landlock layer allows these
+    // namespace types and capabilities (setup_needs of the plans it will spawn).
+    // unlike keep_cap, forbidden_caps() pass: they are usable only inside a user
+    // namespace the guest creates, and the bounding set is dropped as before.
+    // the syscall profile must still allow the guest to unshare and setns.
+    Policy&& delegate(NsTypes ns, Caps caps) && {
+        data_.delegate_ns = NsTypes{data_.delegate_ns.unsafe_join(ns.meet(ns_type::all))};
+        data_.delegate_caps = Caps{data_.delegate_caps.unsafe_join(caps)};
         return std::move(*this);
     }
 

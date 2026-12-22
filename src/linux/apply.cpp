@@ -491,6 +491,7 @@ struct LandlockPermAttr {
 };
 constexpr std::uint64_t kLlPermNamespaceUse = 1ull << 0;
 constexpr std::uint64_t kLlPermCapabilityUse = 1ull << 1;
+constexpr int kLandlockRuleNamespace = 3;
 constexpr int kLandlockRuleCapability = 4;
 #ifdef LANDLOCK_PERMISSION_NAMESPACE_USE
 static_assert(sizeof(LandlockRulesetAttr) == sizeof(struct landlock_ruleset_attr));
@@ -500,6 +501,7 @@ static_assert(sizeof(LandlockPermAttr) == sizeof(struct landlock_namespace_attr)
 static_assert(sizeof(LandlockPermAttr) == sizeof(struct landlock_capability_attr));
 static_assert(kLlPermNamespaceUse == LANDLOCK_PERMISSION_NAMESPACE_USE);
 static_assert(kLlPermCapabilityUse == LANDLOCK_PERMISSION_CAPABILITY_USE);
+static_assert(kLandlockRuleNamespace == LANDLOCK_RULE_NAMESPACE);
 static_assert(kLandlockRuleCapability == LANDLOCK_RULE_CAPABILITY);
 #endif
 struct LandlockPathBeneathAttr {
@@ -733,12 +735,16 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
             if (fd < 0) return std::unexpected(Error{Errc::permission_denied,
                                                      "landlock_create_ruleset", errno});
             ll_fd = static_cast<int>(fd);
-            // no namespace rule: no type is allowed. no capability rule when
-            // nothing is kept, since the kernel rejects a rule with an empty set.
+            // no rule for an empty set: the kernel rejects it, and handled with
+            // no rule already means none.
             const LandlockPermAttr keep{kLlPermCapabilityUse, enf.cap_allow, 0};
             if (keep.allowed != 0 &&
                 sys(kSysLandlockAddRule, ll_fd, kLandlockRuleCapability, reinterpret_cast<long>(&keep), 0) < 0)
                 return std::unexpected(Error{Errc::permission_denied, "landlock_add_rule: capability", errno});
+            const LandlockPermAttr ns{kLlPermNamespaceUse, enf.ns_allow, 0};
+            if (ns.allowed != 0 &&
+                sys(kSysLandlockAddRule, ll_fd, kLandlockRuleNamespace, reinterpret_cast<long>(&ns), 0) < 0)
+                return std::unexpected(Error{Errc::permission_denied, "landlock_add_rule: namespace", errno});
         }
     }
 
