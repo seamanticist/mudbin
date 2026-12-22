@@ -868,6 +868,18 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                     return die(Errc::io_error, "touch", errno);
                 return true;
             }
+            case OpCode::set_times: {
+                MkdirOp op{};
+                if (!decode(payload, op)) return die(Errc::invalid_policy, "set_times", 0);
+                const char* path = cstr(op.path);
+                if (!path) return die(Errc::invalid_policy, "set_times", 0);
+                struct { long sec, nsec; } times[2]{};   // atime, mtime: 1970-01-01
+                constexpr long kAtSymlinkNofollow = 0x100;
+                if (sys(SYS_utimensat, AT_FDCWD, reinterpret_cast<long>(path),
+                        reinterpret_cast<long>(times), kAtSymlinkNofollow) < 0)
+                    return die(Errc::io_error, "set_times", errno);
+                return true;
+            }
             case OpCode::bind_target: {
                 BindTargetOp op{};
                 if (!decode(payload, op)) return die(Errc::invalid_policy, "bind_target", 0);

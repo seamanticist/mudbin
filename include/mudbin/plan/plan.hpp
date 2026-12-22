@@ -152,6 +152,9 @@ enum class OpCode : std::uint16_t {
     // ~/.ssh, and following it would do exactly that, because landlock rules
     // attach to the inode the fd names. same payload as landlock_rule.
     landlock_rule_nofollow,
+    // set a path's atime and mtime to 0, not following a final symlink. used on
+    // mask objects so a masked name's stat says only that it exists.
+    set_times,
 };
 
 constexpr Phase phase_of(OpCode c) {
@@ -167,7 +170,8 @@ constexpr Phase phase_of(OpCode c) {
         case OpCode::write_fd_content:
         case OpCode::pivot_root:
         case OpCode::pivot_into_newroot:
-        case OpCode::umount: return Phase::mounts;
+        case OpCode::umount:
+        case OpCode::set_times: return Phase::mounts;
         // the loopback listener belongs to the OUTER setup process: the
         // namespace phase runs before the fork into the pid namespace, so the
         // descriptor is held by a process that outlives the guest's exec.
@@ -227,6 +231,7 @@ constexpr const char* to_string(OpCode c) {
         case OpCode::set_ids: return "set_ids";
         case OpCode::landlock_rule: return "landlock_rule";
         case OpCode::landlock_rule_nofollow: return "landlock_rule_nofollow";
+        case OpCode::set_times: return "set_times";
         case OpCode::landlock_net_rule: return "landlock_net";
         case OpCode::landlock_enforce: return "landlock_enforce";
         case OpCode::drop_caps: return "drop_caps";

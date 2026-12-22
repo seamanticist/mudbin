@@ -101,6 +101,24 @@ int probe(const char* what) {
         // /dev/mem must be absent from the allow-listed /dev
         return ::access("/dev/mem", F_OK) == 0 ? 0 : 1;
     }
+    if (std::strcmp(what, "masks_uniform") == 0) {
+        // each masked name is an empty, read-only object with atime/mtime 0 and
+        // an inode of its own: stat says only that the name exists.
+        struct stat a{}, b{}, sub{};
+        if (::lstat("/w/a.secret", &a) != 0 || ::lstat("/w/b.secret", &b) != 0 || ::lstat("/w/sub", &sub) != 0)
+            return 10;
+        if (a.st_size != 0 || b.st_size != 0) return 11;
+        if (a.st_mtime != 0 || b.st_mtime != 0 || sub.st_mtime != 0 || a.st_atime != 0) return 12;
+        if (a.st_ino == b.st_ino) return 13;
+        if (::access("/w/sub/inner", F_OK) == 0) return 14;
+        const int fd = ::open("/w/a.secret", O_WRONLY | O_CLOEXEC);
+        if (fd >= 0 || errno != EROFS) return 15;
+        char buf[8];
+        const int r = ::open("/w/b.secret", O_RDONLY | O_CLOEXEC);
+        if (r < 0 || ::read(r, buf, sizeof buf) != 0) return 16;
+        ::close(r);
+        return 0;
+    }
     if (std::strcmp(what, "proc_host_pids") == 0) {
         // in a pid namespace with a fresh procfs, pid 2 of the host is invisible
         return ::access("/proc/1/cmdline", F_OK) == 0 ? 0 : 1;
@@ -150,6 +168,7 @@ int main(int argc, char** argv) {
     static char dir[4096];
     std::snprintf(dir, sizeof dir, "%s", self);
     if (char* s = std::strrchr(dir, '/')) *s = '\0';
+    const char* const self_dir = dir;
 
     auto host = probe_host();
     if (!host.mount_namespaces || !host.user_namespaces) {
@@ -233,6 +252,47 @@ int main(int argc, char** argv) {
     // a read-only bind must actually be read-only. the kernel ignores MS_RDONLY
     // on the initial bind, so this catches a missing remount.
     expect("usr_readonly", 1, "ro-bind must reject writes");
+
+    // ---- masks say nothing but "exists" -----------------------------------
+    {
+        char dir[] = "/tmp/mud-masks-XXXXXX";
+        if (::mkdtemp(dir) != nullptr) {
+            char p[300];
+            for (const char* f : {"a.secret", "b.secret"}) {
+                std::snprintf(p, sizeof p, "%s/%s", dir, f);
+                const int fd = ::open(p, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+                if (fd >= 0) { (void)!::write(fd, "secret\n", 7); ::close(fd); }
+            }
+            std::snprintf(p, sizeof p, "%s/sub", dir);
+            ::mkdir(p, 0700);
+            std::snprintf(p, sizeof p, "%s/sub/inner", dir);
+            const int fd = ::open(p, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+            if (fd >= 0) ::close(fd);
+            auto pol = Policy<Draft>{}
+                           .ro_bind("/usr", "/usr")
+                           .ro_bind(self_dir, "/app")
+                           .bind_try("/lib", "/lib")
+                           .bind_try("/lib64", "/lib64")
+                           .bind(dir, "/w")
+                           .mask("/w/a.secret")
+                           .mask("/w/b.secret")
+                           .mask("/w/sub")
+                           .workdir("/")
+                           .syscall_profile(profiles::compiler())
+                           .seal();
+            auto r = run(pol, "masks_uniform", inner);
+            CHECK(r.started);
+            if (r.started && r.code != 0) std::fprintf(stderr, "  [masks_uniform] got %d\n", r.code);
+            CHECK(r.code == 0);
+            for (const char* f : {"a.secret", "b.secret", "sub/inner"}) {
+                std::snprintf(p, sizeof p, "%s/%s", dir, f);
+                ::unlink(p);
+            }
+            std::snprintf(p, sizeof p, "%s/sub", dir);
+            ::rmdir(p);
+            ::rmdir(dir);
+        }
+    }
 
     // ---- the symlink escape --------------------------------------------
     //

@@ -716,6 +716,33 @@ int main() {
         }
     }
 
+    // -- masks: each its own empty object, times set to 0 ------------------
+    {
+        auto c = compile(Policy<Draft>{}.ro_bind("/usr", "/usr").bind("/w", "/w").mask("/w/.env")
+                             .mask("/w/id_rsa").syscall_profile(profiles::compiler()).seal(),
+                         HostCapabilities::modern_linux());
+        CHECK(c.has_value());
+        if (c) {
+            int times = 0;
+            std::vector<std::string> sources;
+            c->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                if (code == OpCode::set_times) ++times;
+                if (code == OpCode::mount) {
+                    MountOp op{};
+                    Plan::decode(payload, op);
+                    const char* s = c->plan.cstr(op.source);
+                    const std::string_view src = s ? s : "";
+                    if (src.find("/masks/") != std::string_view::npos) sources.emplace_back(src);
+                }
+                return true;
+            });
+            CHECK(times == 2 * 2 + 1);   // a dir and a file per mask, then their tmpfs root
+            std::sort(sources.begin(), sources.end());
+            CHECK(sources.size() == 4);
+            CHECK(std::adjacent_find(sources.begin(), sources.end()) == sources.end());
+        }
+    }
+
     // -- profiles are sane -------------------------------------------------
     {
         auto p = profiles::base();

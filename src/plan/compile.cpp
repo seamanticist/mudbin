@@ -183,6 +183,11 @@ constexpr const char* kOldRoot = "/tmp/.mud/oldroot";
 // /dev/null will not do: a bind of it accepts writes, and remounting a device
 // bind read-only is EPERM.
 constexpr const char* kRoMaskFile = "/tmp/.mud/ro-mask";
+// the tmpfs holding each mask's own empty dir and file (d.N, f.N).
+constexpr const char* kMaskStage = "/tmp/.mud/masks";
+std::string mask_object(std::size_t i, char kind) {
+    return std::string{kMaskStage} + '/' + kind + '.' + std::to_string(i);
+}
 
 }  // namespace
 
@@ -405,6 +410,31 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // the read-only mask file, used to cover procfs entries a guest must not
         // be able to write. created mode 0444 so the read-only remount works.
         b.op(OpCode::touch, MkdirOp{b.intern(kRoMaskFile), 0444, 0});
+
+        // the objects masks are made of: per mask an empty dir and an empty
+        // 0444 file, each its own inode with atime and mtime 0, in one tmpfs
+        // remounted read-only. stat of a masked name then says only that it
+        // exists: not the secret's size or times, and not "same inode as the
+        // other masks". apply binds whichever kind matches the target.
+        std::size_t mask_count = 0;
+        for (const auto& m : d.mounts.mounts())
+            if (m.kind == MountKind::mask) ++mask_count;
+        if (mask_count) {
+            b.op(OpCode::mkdir_p, MkdirOp{b.intern(kMaskStage), 0755, 0});
+            b.op(OpCode::mount, MountOp{b.intern("tmpfs"), b.intern(kMaskStage), b.intern("tmpfs"),
+                                        b.intern("mode=0755,size=64k"),
+                                        kMsNosuid | kMsNodev | kMsNoexec});
+            for (std::size_t i = 0; i < mask_count; ++i) {
+                b.op(OpCode::mkdir_p, MkdirOp{b.intern(mask_object(i, 'd')), 0555, 0});
+                b.op(OpCode::set_times, MkdirOp{b.intern(mask_object(i, 'd')), 0, 0});
+                b.op(OpCode::touch, MkdirOp{b.intern(mask_object(i, 'f')), 0444, 0});
+                b.op(OpCode::set_times, MkdirOp{b.intern(mask_object(i, 'f')), 0, 0});
+            }
+            b.op(OpCode::set_times, MkdirOp{b.intern(kMaskStage), 0, 0});
+            b.op(OpCode::mount, MountOp{b.intern("none"), b.intern(kMaskStage), b.intern("none"), Ref{},
+                                        kMsRemount | kMsRdonly | kMsNosuid | kMsNodev | kMsNoexec});
+        }
+        std::size_t mask_index = 0;
 
         // 3. every requested mount, rebased under the NEW ROOT. the source
         //    is interned too, because apply() needs to stat it to decide
@@ -702,30 +732,21 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                     break;
                 }
                 case MountKind::mask: {
-                    // make the path be nothing. two ops, because the target may
-                    // be a file or a directory and the plan may be applied on a
-                    // machine where it is the other one:
-                    //
-                    //   * an empty tmpfs, for a directory
-                    //   * the mode-0444 mask file, for a file
-                    //
-                    // both are marked optional, so whichever does not apply
-                    // fails harmlessly -- mounting a tmpfs over a regular file
-                    // is ENOTDIR, and binding a file over a directory is
-                    // EISDIR. that is the same "emit both, let apply pick"
-                    // shape bind_target already uses for exactly this reason.
+                    // make the path be nothing: this mask's own empty dir or
+                    // empty file (see the staging above). both binds are
+                    // optional, so whichever does not match the target's kind
+                    // fails harmlessly: a dir onto a file is ENOTDIR, a file
+                    // onto a dir is EISDIR. the target itself is never written.
                     //
                     // NOT a landlock deny: landlock has no negative rule, so a
                     // deny under a grant is silently inherited. see
                     // MountKind::mask.
-                    b.op(OpCode::mount,
-                         MountOp{b.intern("tmpfs"), b.intern(dst), b.intern("tmpfs"),
-                                 b.intern("mode=0555,size=4k"),
-                                 kMsNosuid | kMsNodev | kMsNoexec | kMsRdonly |
-                                     kMudMountOptional});
-                    b.op(OpCode::mount,
-                         MountOp{b.intern(kRoMaskFile), b.intern(dst), b.intern("none"),
-                                 Ref{}, kMsBind | kMsSilent | kMudMountOptional});
+                    const std::size_t i = mask_index++;
+                    for (const char kind : {'d', 'f'})
+                        b.op(OpCode::mount,
+                             MountOp{b.intern(mask_object(i, kind)), b.intern(dst), b.intern("none"), Ref{},
+                                     kMsBind | kMsNosuid | kMsNodev | kMsNoexec | kMsSilent |
+                                         kMudMountOptional});
                     break;
                 }
                 case MountKind::dir: {
@@ -1676,6 +1697,7 @@ SetupNeeds setup_needs(const Plan& plan) {
             case OpCode::set_ids:
             // plain file work in a tree the setup owns, or no privilege at all.
             case OpCode::write_file:
+            case OpCode::set_times:
             case OpCode::mkdir_p:
             case OpCode::touch:
             case OpCode::bind_target:
