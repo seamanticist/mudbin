@@ -618,6 +618,47 @@ class MountPlan {
         return fs;
     }
 
+    // the Landlock rules a layer needs inside a detached copy of this tree. a walk up
+    // from a file in the copy passes its mounts, never the inodes above their sources,
+    // so each rule names a path in the tree: the root (listing only), each bind (its
+    // implied rights and its source, where a layer meets them with its own) and each
+    // fresh mount (its implied grant). masks, symlinks, dirs and content get none.
+    struct TreeGrant {
+        std::string path;
+        FileRights rights;
+        std::string source;   // empty unless a bind
+        friend bool operator==(const TreeGrant&, const TreeGrant&) = default;
+    };
+    std::vector<TreeGrant> tree_grants() const {
+        const FsAuthority implied = implied_authority();
+        std::vector<TreeGrant> out{{"/", FileRights{FileRights::kReadDir}, {}}};
+        for (const auto& m : mounts_) {
+            const std::string dest = path::normalize(m.dest);
+            switch (m.kind) {
+                case MountKind::bind:
+                case MountKind::bind_ro:
+                case MountKind::bind_dev:
+                    if (m.source.starts_with('/')) out.push_back({dest, implied.effective(dest), m.source});
+                    break;
+                case MountKind::tmpfs:
+                case MountKind::proc:
+                case MountKind::devtmpfs:
+                case MountKind::mqueue:
+                case MountKind::overlay:
+                case MountKind::tmp_overlay:
+                case MountKind::ro_overlay: out.push_back({dest, implied.effective(dest), {}}); break;
+                case MountKind::symlink:
+                case MountKind::dir:
+                case MountKind::mask:
+                case MountKind::file:
+                case MountKind::bind_data:
+                case MountKind::bind_data_ro: break;
+            }
+        }
+        std::erase_if(out, [](const TreeGrant& g) { return g.rights.is_nothing(); });
+        return out;
+    }
+
     friend bool operator==(const MountPlan&, const MountPlan&) = default;
 
   private:

@@ -1454,45 +1454,16 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             b.op(nofollow ? OpCode::landlock_rule_nofollow : OpCode::landlock_rule,
                  LandlockRuleOp{b.intern(p), rights});
         }
-        // a command tree: no rule above reaches a file in it, so anchor this
-        // layer's rules in the tree. a bind gets what this layer allows at its
-        // source, never more than the tree's mount implies; a fresh mount gets
-        // the tree's implied grant, and the root listing only.
-        for (std::uint32_t k = 0; k < d.command_trees.size(); ++k) {
-            const auto& t = d.command_trees[k];
-            const FsAuthority implied = t.mounts.implied_authority();
-            const auto tree_rule = [&](const std::string& dest, FileRights rights) {
+        // a command tree: no rule above reaches a file in it, so this layer's
+        // rules are anchored in the tree. a bind never gets more than this layer
+        // allows at its source.
+        for (std::uint32_t k = 0; k < d.command_trees.size(); ++k)
+            for (const auto& g : d.command_trees[k].mounts.tree_grants()) {
+                const FileRights rights = g.source.empty() ? g.rights : effective.effective(g.source).meet(g.rights);
                 const std::uint64_t allowed = to_landlock(rights) & handled;
                 if (allowed != 0)
-                    b.op(OpCode::landlock_tree_rule, LandlockTreeRuleOp{b.intern(dest), k, 0, allowed});
-            };
-            tree_rule("/", FileRights{FileRights::kReadDir});
-            for (const auto& m : t.mounts.mounts()) {
-                const std::string dest = path::normalize(m.dest);
-                switch (m.kind) {
-                    case MountKind::bind:
-                    case MountKind::bind_ro:
-                    case MountKind::bind_dev:
-                        if (m.source.starts_with('/'))
-                            tree_rule(dest, effective.effective(m.source).meet(implied.effective(dest)));
-                        break;
-                    case MountKind::tmpfs:
-                    case MountKind::proc:
-                    case MountKind::devtmpfs:
-                    case MountKind::mqueue: tree_rule(dest, implied.effective(dest)); break;
-                    // not mounts, or refused for a command tree by the checks above.
-                    case MountKind::symlink:
-                    case MountKind::dir:
-                    case MountKind::mask:
-                    case MountKind::overlay:
-                    case MountKind::tmp_overlay:
-                    case MountKind::ro_overlay:
-                    case MountKind::file:
-                    case MountKind::bind_data:
-                    case MountKind::bind_data_ro: break;
-                }
+                    b.op(OpCode::landlock_tree_rule, LandlockTreeRuleOp{b.intern(g.path), k, 0, allowed});
             }
-        }
         // network rules, one per allowed port. a port of 0 means "any", which
         // landlock cannot express -- so in that case we install no net rules and
         // the report says `partial` rather than pretending the ports were

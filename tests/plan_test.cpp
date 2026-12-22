@@ -920,6 +920,10 @@ int main() {
             CHECK((rules["/scratch"] & kWriteFile) != 0);
             CHECK(!rules.contains("/w/.env"));
         }
+        // the same grants for any layer: binds carry their source, fresh mounts do not.
+        const auto grants = scratch.data().mounts.tree_grants();
+        CHECK(grants.size() == 4);
+        CHECK(std::ranges::count_if(grants, [](const auto& g) { return !g.source.empty(); }) == 2);
     }
 
     // -- profiles are sane -------------------------------------------------
