@@ -798,7 +798,8 @@ long add_beneath_rule(int ll_fd, long fd, std::uint64_t allowed) {
     LandlockPathBeneathAttr attr{allowed, static_cast<std::int32_t>(fd)};
     long rc = sys(kSysLandlockAddRule, ll_fd, kLandlockRuleTypePathBeneath, reinterpret_cast<long>(&attr), 0);
     if (rc < 0 && errno == EINVAL) {
-        constexpr std::uint64_t kFileOnly = (1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 14);
+        // execute, write, read, truncate, and ioctl_dev, which /dev/tty needs.
+        constexpr std::uint64_t kFileOnly = (1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 14) | (1ull << 15);
         attr.allowed_access = allowed & kFileOnly;
         if (attr.allowed_access != 0)
             rc = sys(kSysLandlockAddRule, ll_fd, kLandlockRuleTypePathBeneath, reinterpret_cast<long>(&attr), 0);
