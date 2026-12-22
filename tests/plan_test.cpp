@@ -9,6 +9,11 @@
 #include "mudbin/policy/profiles.hpp"
 #include "mudbin/policy/profiles_i386.hpp"
 
+#include <cstdio>
+#include <set>
+#include <string>
+#include <unistd.h>
+
 using namespace mud;
 using namespace mud::test;
 using namespace mud::literals;
@@ -741,6 +746,67 @@ int main() {
             CHECK(sources.size() == 4);
             CHECK(std::adjacent_find(sources.begin(), sources.end()) == sources.end());
         }
+    }
+
+    // -- enter_tree: a prebuilt tree replaces every mount op ----------------
+    {
+        HostCapabilities harness = HostCapabilities::modern_linux();
+        harness.mount_namespaces = false;   // a Landlocked spawner cannot mount
+        char ws[] = "/tmp/mud-plan-tree-XXXXXX";
+        CHECK(::mkdtemp(ws) != nullptr);
+        const std::string w{ws};
+        for (const char* f : {"/.env", "/a.txt", "/new.pem"})
+            if (FILE* fp = std::fopen((w + f).c_str(), "w")) std::fclose(fp);
+        const auto tree = [&] {
+            return Policy<Draft>{}.ro_bind("/usr", "/usr").bind(w, w).mask(w + "/.env")
+                .workdir(w).syscall_profile(profiles::compiler());
+        };
+        // .env is masked by the tree; new.pem appeared later and only Landlock can cover it.
+        auto c = compile(tree().enter_tree().deny(w + "/new.pem").seal(), harness);
+        CHECK(c.has_value());
+        if (c) {
+            int enters = 0, mounts = 0;
+            std::uint64_t unshared = 0;
+            std::set<std::string> nofollow;
+            c->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                if (code == OpCode::enter_tree) ++enters;
+                if (phase_of(code) == Phase::mounts && code != OpCode::enter_tree) ++mounts;
+                if (code == OpCode::unshare) {
+                    UnshareOp op{};
+                    Plan::decode(payload, op);
+                    unshared |= op.flags;
+                }
+                if (code == OpCode::landlock_rule_nofollow) {
+                    LandlockRuleOp op{};
+                    Plan::decode(payload, op);
+                    if (const char* p = c->plan.cstr(op.path)) nofollow.insert(p);
+                }
+                return true;
+            });
+            CHECK(enters == 1);
+            CHECK(mounts == 0);
+            CHECK((unshared & ns_type::mount.bits()) == 0);
+            CHECK(c->fidelity == Fidelity::approximate);   // per-entry rules for the residual
+            // the residual mask is expanded: its sibling gets a rule, it does not.
+            CHECK(nofollow.contains(w + "/a.txt"));
+            CHECK(!nofollow.contains(w + "/new.pem"));
+            const auto n = setup_needs(c->plan);
+            CHECK(n.namespaces.any(ns_type::mount));
+            CHECK(n.caps.has(cap_num::sys_admin) && n.caps.has(cap_num::sys_chroot));
+        }
+        // without a residual mask, nothing is expanded: the tree does the masking.
+        auto plain = compile(tree().enter_tree().seal(), harness);
+        CHECK(plain.has_value());
+        if (plain) {
+            CHECK(!plain->plan.has(OpCode::landlock_rule_nofollow));
+            CHECK(plain->fidelity == Fidelity::exact);
+        }
+        // no user namespace: nothing to setns from, refused rather than degraded.
+        HostCapabilities no_userns = harness;
+        no_userns.user_namespaces = false;
+        CHECK(!compile(tree().enter_tree().seal(), no_userns).has_value());
+        for (const char* f : {"/.env", "/a.txt", "/new.pem"}) ::unlink((w + f).c_str());
+        ::rmdir(ws);
     }
 
     // -- profiles are sane -------------------------------------------------

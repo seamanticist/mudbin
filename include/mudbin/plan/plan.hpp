@@ -155,6 +155,10 @@ enum class OpCode : std::uint16_t {
     // set a path's atime and mtime to 0, not following a final symlink. used on
     // mask objects so a masked name's stat says only that it exists.
     set_times,
+    // copy the prebuilt tree (ApplyFds::tree_fd) into a mount namespace of our
+    // own with open_tree(OPEN_TREE_NAMESPACE) and setns into it. replaces every
+    // mount op: a process under Landlock cannot mount, but it can do this.
+    enter_tree,
 };
 
 constexpr Phase phase_of(OpCode c) {
@@ -171,7 +175,8 @@ constexpr Phase phase_of(OpCode c) {
         case OpCode::pivot_root:
         case OpCode::pivot_into_newroot:
         case OpCode::umount:
-        case OpCode::set_times: return Phase::mounts;
+        case OpCode::set_times:
+        case OpCode::enter_tree: return Phase::mounts;
         // the loopback listener belongs to the OUTER setup process: the
         // namespace phase runs before the fork into the pid namespace, so the
         // descriptor is held by a process that outlives the guest's exec.
@@ -232,6 +237,7 @@ constexpr const char* to_string(OpCode c) {
         case OpCode::landlock_rule: return "landlock_rule";
         case OpCode::landlock_rule_nofollow: return "landlock_rule_nofollow";
         case OpCode::set_times: return "set_times";
+        case OpCode::enter_tree: return "enter_tree";
         case OpCode::landlock_net_rule: return "landlock_net";
         case OpCode::landlock_enforce: return "landlock_enforce";
         case OpCode::drop_caps: return "drop_caps";
@@ -380,6 +386,8 @@ struct ApplyFds {
         0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
     };
     int notify_fd = -1;
+    // the prebuilt tree enter_tree copies (Command::tree_fd); -1 when none.
+    int tree_fd = -1;
     // the guest-side proxy listener opened by loopback_up, and the port the
     // kernel chose for it. -1/0 when the plan did not ask for one.
     int proxy_listen_fd = -1;

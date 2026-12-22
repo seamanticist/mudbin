@@ -90,7 +90,11 @@ std::string_view static_mechanism(const char* got) noexcept {
         "close_range",
         "die_with_parent",
         "drop_caps",
+        "drop_caps: capget",
         "dup2",
+        "enter_tree: no tree fd",
+        "enter_tree: open_tree",
+        "enter_tree: setns",
         "fork",
         "hardened: landlock",
         "hardened: seccomp",
@@ -100,6 +104,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "landlock: no ruleset",
         "landlock: rule before enforce",
         "landlock_add_rule",
+        "landlock_add_rule: capability",
         "landlock_net",
         "landlock_net: no ruleset",
         "landlock_net_rule",
@@ -129,6 +134,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "seccomp: new_listener",
         "seccomp: program too large",
         "seccomp: unknown audit arch",
+        "set_times",
         "setgid",
         "sethostname",
         "setids",
@@ -329,6 +335,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         // later error reaches the parent as a bare exit code.
         ApplyFds afds;
         afds.report = static_cast<std::uint32_t>(report[1]);
+        afds.tree_fd = cmd.tree_fd;
         // and the broker relay, which the guest writes its listener fd number to
         // AFTER the privdrop phase that does the closing.
         if (brokering) afds.relay  = static_cast<std::uint32_t>(relay[1]);

@@ -189,6 +189,12 @@ struct PolicyData {
     // that slot. changes signal semantics for the guest, so it is opt-in.
     bool as_pid_1{false};
 
+    // the mount tree is already built: the caller passes it as Command::tree_fd
+    // (a detached tree from a session that could still mount), and the guest
+    // copies and enters it instead of mounting. `mounts` still describe it, for
+    // the Landlock rules and the report.
+    bool enter_tree{false};
+
     // an SELinux label for the exec'd process / for created files. not applied
     // unless the host has SELinux, and the report says so.
     std::string exec_label{};
@@ -248,6 +254,7 @@ struct PolicyData {
         r.uid = uid;
         r.gid = gid;
         r.as_pid_1 = as_pid_1 && o.as_pid_1;
+        r.enter_tree = enter_tree || o.enter_tree;
         r.exec_label = exec_label;
         r.file_label = file_label;
         return r;
@@ -631,6 +638,12 @@ class Policy<Draft> {
     // it is opt-in.
     Policy&& as_pid_1() && {
         data_.as_pid_1 = true;
+        return std::move(*this);
+    }
+
+    // the tree is prebuilt and handed over as Command::tree_fd; see PolicyData.
+    Policy&& enter_tree() && {
+        data_.enter_tree = true;
         return std::move(*this);
     }
 

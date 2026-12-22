@@ -34,6 +34,7 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <type_traits>
+#include <utility>
 #include <unistd.h>
 
 namespace mud {
@@ -878,6 +879,22 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 if (sys(SYS_utimensat, AT_FDCWD, reinterpret_cast<long>(path),
                         reinterpret_cast<long>(times), kAtSymlinkNofollow) < 0)
                     return die(Errc::io_error, "set_times", errno);
+                return true;
+            }
+            case OpCode::enter_tree: {
+                if (fds.tree_fd < 0) return die(Errc::invalid_policy, "enter_tree: no tree fd", 0);
+                // our own copy (the source is foreign, so its mounts are locked),
+                // then step in: setns moves root and cwd to the copy's root.
+                constexpr long kSysOpenTree = 428;
+                constexpr long kOpenTreeNamespace = 2, kAtRecursive = 0x8000, kAtEmptyPath = 0x1000;
+                const long ns = sys(kSysOpenTree, fds.tree_fd, reinterpret_cast<long>(""),
+                                    kOpenTreeNamespace | kAtRecursive | kAtEmptyPath | O_CLOEXEC);
+                if (ns < 0) return die(Errc::permission_denied, "enter_tree: open_tree", errno);
+                const long rc = sys(SYS_setns, ns, CLONE_NEWNS);
+                const int err = errno;
+                sys(SYS_close, ns);
+                sys(SYS_close, std::exchange(fds.tree_fd, -1));
+                if (rc < 0) return die(Errc::permission_denied, "enter_tree: setns", err);
                 return true;
             }
             case OpCode::bind_target: {

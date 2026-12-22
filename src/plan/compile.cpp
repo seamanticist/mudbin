@@ -232,7 +232,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     // mudbin exists to serve.
     std::uint64_t unshare_flags = 0;
     if (host.user_namespaces) unshare_flags |= kCloneNewuser;
-    if (host.mount_namespaces) unshare_flags |= kCloneNewns;
+    // a prebuilt tree brings its own mount namespace (enter_tree's setns).
+    if (host.mount_namespaces && !d.enter_tree) unshare_flags |= kCloneNewns;
     if (host.pid_namespaces) unshare_flags |= kCloneNewpid;
     if (host.uts_namespaces) unshare_flags |= kCloneNewuts;
     if (host.ipc_namespaces) unshare_flags |= kCloneNewipc;
@@ -355,9 +356,17 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     // cannot do this. rather than silently dropping the mounts, we ask the plan
     // how faithfully its OTHER interpretation -- pure access control -- can
     // stand in, and refuse when the answer is "it cannot".
-    const bool building_tree = !d.mounts.empty() && host.mount_namespaces;
+    //
+    // a third way: the tree was built earlier by someone who could mount, and
+    // the guest only copies and enters it (enter_tree). the view is the same
+    // exact tree, so everything below that trusts the tree trusts it too.
+    const bool entering_tree = d.enter_tree;
+    if (entering_tree && !host.user_namespaces)
+        return std::unexpected(Error{Errc::unsupported, "enter_tree needs user namespaces", 0});
+    const bool building_tree = !d.mounts.empty() && host.mount_namespaces && !entering_tree;
+    const bool tree_view = building_tree || entering_tree;
 
-    if (!d.mounts.empty() && !host.mount_namespaces) {
+    if (!d.mounts.empty() && !host.mount_namespaces && !entering_tree) {
         std::vector<FidelityNote> notes;
         Fidelity f = d.mounts.fidelity(&notes);
         if (f == Fidelity::impossible) {
@@ -864,6 +873,11 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         report.record(CapId::fs_read, Enforcement::strong, "mount-ns");
         report.record(CapId::fs_write, Enforcement::strong, "mount-ns");
     }
+    if (entering_tree) {
+        b.op(OpCode::enter_tree, NoNewPrivsOp{0});
+        report.record(CapId::fs_read, Enforcement::strong, "mount-ns (prebuilt tree)");
+        report.record(CapId::fs_write, Enforcement::strong, "mount-ns (prebuilt tree)");
+    }
 
     // -- phase: process ----------------------------------------------------
     if (host.uts_namespaces && !d.hostname.empty())
@@ -1098,12 +1112,14 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             // independent wall over the real tree; on a mountless host it is
             // the only wall. same fold either way.
             FsAuthority implied = d.mounts.implied_authority();
-            if (building_tree) {
+            if (tree_view) {
                 // the new root itself needs to be listable, or readdir("/")
                 // fails and anything that walks the tree looks broken for no
                 // visible reason. it is a tmpfs containing only what we
                 // mounted, so this grants nothing the caller did not ask for.
-                implied.grant("/", FileRights::read());
+                // listing only: a read-file right here would reach a secret
+                // the tree does not mask (one that appeared after it was built).
+                implied.grant("/", FileRights{FileRights::kReadDir});
             }
             // three cases, and the middle one is the interesting one.
             //
@@ -1172,6 +1188,14 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // only where the mount tree is NOT doing the masking. with a mount
         // namespace the masked path is an empty mount, so there is nothing
         // under it for an inherited landlock right to reach.
+        // in a prebuilt tree a mount mask is an empty mount already: only
+        // denials the tree does not carry (a secret that appeared after it was
+        // built) are expanded, listed at the same path in the caller's view, so
+        // such a tree binds them where they are. a tree built here gets none.
+        std::set<std::string> tree_masks;
+        if (entering_tree)
+            for (const auto& m : d.mounts.mounts())
+                if (m.kind == MountKind::mask) tree_masks.insert(path::normalize(m.dest));
         if (!building_tree) {
             // NARROWINGS: a grant with fewer rights than some ancestor grant.
             // Only MASKS are expanded here. A mask needs just read-file taken
@@ -1186,6 +1210,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             std::map<std::string, std::uint64_t> lost;
             for (const auto& g : effective.grants()) {
                 if (!g.rights.is_nothing()) continue;   // masks only (see above)
+                if (tree_masks.contains(g.path)) continue;
                 std::uint64_t above = 0;
                 for (const auto& a : effective.grants()) {
                     if (a.path == g.path || a.rights.is_nothing()) continue;
@@ -1209,6 +1234,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 for (const auto& g : effective.grants()) {
                     if (g.rights.is_nothing() || g.path == p) continue;
                     if (!path::covers(g.path, p)) continue;
+                    // a grant that cannot read a file cannot leak one: no split.
+                    if ((to_landlock(g.rights) & kLlReadFile) == 0) continue;
                     if (!best || g.path.size() < best->path.size()) best = &g;
                 }
                 return best;
@@ -1485,7 +1512,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // created in it unwritable until the next spawn. the guarantee drops
         // to `partial` for each right that some such grant loses.
         std::uint64_t unenforced = 0;
-        if (!building_tree) {
+        if (!tree_view) {
             const auto& gs = effective.grants();
             for (const auto& g : gs) {
                 if (g.rights.is_nothing()) continue;   // masks: handled above
@@ -1658,7 +1685,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     // devices: with a tree we mount an explicit allowlist, so /dev/mem and
     // friends are ABSENT rather than denied. without one, the best we can do is
     // whatever landlock covers, which does not mediate device nodes usefully.
-    if (!building_tree)
+    if (!tree_view)
         report.record(CapId::device_isolation, Enforcement::none,
                       "needs a mount namespace for a /dev allowlist");
 
@@ -1691,6 +1718,13 @@ SetupNeeds setup_needs(const Plan& plan) {
             case OpCode::umount:
             case OpCode::set_hostname: use(cap_num::sys_admin); break;
             case OpCode::loopback_up: use(cap_num::net_admin); break;
+            // a mount namespace of its own from the prebuilt tree, and setns
+            // into it needs SYS_CHROOT as well (Landlock docs, namespace use).
+            case OpCode::enter_tree:
+                ns |= ns_type::mount.bits();
+                use(cap_num::sys_admin);
+                use(cap_num::sys_chroot);
+                break;
             case OpCode::drop_caps: use(cap_num::setpcap); break;
             // set_ids adopts the one id the userns maps, which the process already
             // holds: no CAP_SETUID/SETGID (measured by abi12_probe).

@@ -66,6 +66,11 @@ struct Command {
     int stdin_fd{-1};
     int stdout_fd{-1};
     int stderr_fd{-1};
+
+    // a detached mount tree (open_tree OPEN_TREE_CLONE, made in this process's
+    // mount namespace) for a plan compiled with Policy::enter_tree(). the
+    // CALLER owns it; the guest copies it and closes its own descriptor.
+    int tree_fd{-1};
 };
 
 struct Spawned {
