@@ -89,6 +89,9 @@ struct Spawned {
     // the netns inode that listener is bound in. the guest's own netns must
     // match, or the proxy is listening where nothing can reach it.
     std::uint64_t proxy_netns_ino{0};
+    // redirected_netns: the guest's DNS (UDP 53) arrives here, a datagram socket
+    // the CALLER owns. reply with sendto to the sender; -1 otherwise.
+    int dns_fd{-1};
 };
 
 // fork, apply the plan in the child, exec. returns in the parent only.

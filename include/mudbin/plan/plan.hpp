@@ -166,6 +166,11 @@ enum class OpCode : std::uint16_t {
     // beneath its root without symlinks. the session's own rules sit on its
     // view, and a walk up from a file in the tree never reaches them.
     landlock_tree_rule,
+    // in the guest's own netns, after loopback_up opened the proxy listener: a
+    // dummy uplink with an IPv4 default route, and nftables rules that redirect
+    // every TCP connection to that listener and DNS (UDP 53) to a datagram
+    // socket opened here (ApplyFds::dns_fd). other UDP is rejected at once.
+    redirect_up,
 };
 
 constexpr Phase phase_of(OpCode c) {
@@ -190,7 +195,8 @@ constexpr Phase phase_of(OpCode c) {
         // descriptor is held by a process that outlives the guest's exec.
         // anywhere later it would be the guest's own fd and die with exec,
         // leaving nothing listening.
-        case OpCode::loopback_up: return Phase::namespaces;
+        case OpCode::loopback_up:
+        case OpCode::redirect_up: return Phase::namespaces;
         case OpCode::dup2: return Phase::fds;
         // close_range lives in privdrop, not fds. it has to run AFTER the mount
         // phase (which uses --file source fds) and after the landlock ruleset fd
@@ -249,6 +255,7 @@ constexpr const char* to_string(OpCode c) {
         case OpCode::enter_tree: return "enter_tree";
         case OpCode::detach_tree: return "detach_tree";
         case OpCode::landlock_tree_rule: return "landlock_tree_rule";
+        case OpCode::redirect_up: return "redirect_up";
         case OpCode::landlock_net_rule: return "landlock_net";
         case OpCode::landlock_enforce: return "landlock_enforce";
         case OpCode::drop_caps: return "drop_caps";
@@ -421,6 +428,8 @@ struct ApplyFds {
     // the netns inode the listener was bound in, for the "bound somewhere
     // unreachable" diagnosis.
     std::uint64_t proxy_netns_ino = 0;
+    // redirect_up's DNS socket, handed over with the proxy listener.
+    int dns_fd = -1;
 };
 struct SetHostnameOp {
     Ref name;
@@ -430,6 +439,9 @@ struct SetHostnameOp {
 struct LoopbackOp {
     std::uint32_t listen_backlog;
     std::uint32_t port;   // 0 = let the kernel choose
+};
+struct RedirectOp {
+    std::uint64_t _reserved;
 };
 struct ChdirOp {
     Ref path;

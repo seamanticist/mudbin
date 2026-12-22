@@ -160,6 +160,11 @@ struct PolicyData {
     // with. 0 with proxy_listener means "kernel's choice", reported back.
     std::uint16_t proxy_port{0};
 
+    // with proxy_listener: the guest's TCP needs no proxy settings. every
+    // connection is redirected to the listener, and DNS to a second socket;
+    // the supervisor reads where each was going (SO_ORIGINAL_DST). IPv4 only.
+    bool redirect_net{false};
+
     // the fallback when there is NO network namespace to put the guest in.
     //
     // a supervisor that wanted a private netns + proxy (proxied_netns) can
@@ -261,6 +266,7 @@ struct PolicyData {
         // a channel is authority: it survives only if both sides offered it.
         r.proxy_listener = proxy_listener && o.proxy_listener;
         r.proxy_port = proxy_port ? proxy_port : o.proxy_port;
+        r.redirect_net = redirect_net && o.redirect_net;
         // the host-side fallback is a channel too: both must offer the same one.
         r.host_proxy_port = host_proxy_port == o.host_proxy_port ? host_proxy_port : 0;
         // hardening: whichever side wants it, wins.
@@ -605,6 +611,13 @@ class Policy<Draft> {
         data_.netns_with_loopback = true;
         data_.proxy_listener = true;
         data_.proxy_port = port;
+        return std::move(*this);
+    }
+    // proxied_netns, transparent: see PolicyData::redirect_net.
+    Policy&& redirected_netns() && {
+        data_.netns_with_loopback = true;
+        data_.proxy_listener = true;
+        data_.redirect_net = true;
         return std::move(*this);
     }
     // see PolicyData::host_proxy_port: where the supervisor's proxy listens on

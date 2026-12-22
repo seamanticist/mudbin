@@ -325,6 +325,13 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     if (private_netns && wants_net)
         b.op(OpCode::loopback_up,
              LoopbackOp{d.proxy_listener ? 128u : 0u, d.proxy_port});
+    // a transparent uplink exists only in a namespace of the guest's own: never
+    // fall back to the host's network, whose loopback and LAN it would reach.
+    if (d.redirect_net && wants_net) {
+        if (!private_netns || !d.proxy_listener)
+            return std::unexpected(Error{Errc::unsupported, "redirected network needs a network namespace", 0});
+        b.op(OpCode::redirect_up, RedirectOp{0});
+    }
 
     if (!wants_net) {
         if (host.net_namespaces)
@@ -336,7 +343,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // the namespace is the boundary, so this is the same `strong` the
         // no-network case gets. what the guest may reach THROUGH a passed-in
         // descriptor is the caller's policy, not a weaker kernel wall.
-        report.record(CapId::net_isolation, Enforcement::strong, "netns+loopback");
+        report.record(CapId::net_isolation, Enforcement::strong,
+                      d.redirect_net ? "netns+redirect" : "netns+loopback");
     } else if (host_proxy_fallback) {
         // recorded below, in the landlock phase, which is what enforces it.
     } else {
@@ -1789,7 +1797,8 @@ SetupNeeds setup_needs(const Plan& plan) {
             case OpCode::pivot_into_newroot:
             case OpCode::umount:
             case OpCode::set_hostname: use(cap_num::sys_admin); break;
-            case OpCode::loopback_up: use(cap_num::net_admin); break;
+            case OpCode::loopback_up:
+            case OpCode::redirect_up: use(cap_num::net_admin); break;
             // a mount namespace of its own from the prebuilt tree, and setns
             // into it needs SYS_CHROOT as well (Landlock docs, namespace use).
             case OpCode::enter_tree:

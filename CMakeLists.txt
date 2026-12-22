@@ -88,6 +88,7 @@ if(MUDBIN_TESTS)
   mudbin_test(stdin_eof_test)
   mudbin_test(shepherd_test)
   mudbin_test(tree_test)
+  mudbin_test(redirect_test)
   # host-only probe for Landlock ABI 12 and the per-command tree; run by hand, not by ctest.
   add_executable(abi12_probe tests/abi12_probe.cpp)
   target_link_libraries(abi12_probe PRIVATE mudbin mudbin_test_support)

@@ -949,6 +949,33 @@ int main() {
         }));
     }
 
+    // -- redirected_netns: own netns, uplink and nftables after the listener --
+    {
+        const auto pol = [] { return Policy<Draft>{}.ro_bind("/usr", "/usr").syscall_profile(profiles::compiler_with_network()); };
+        auto c = compile(pol().connect("", 443).redirected_netns().seal(), HostCapabilities::modern_linux());
+        CHECK(c.has_value());
+        if (c) {
+            std::vector<OpCode> order;
+            c->plan.for_each([&](OpCode code, std::span<const std::byte>) { order.push_back(code); return true; });
+            const auto at = [&](OpCode o) { return std::find(order.begin(), order.end(), o) - order.begin(); };
+            CHECK(at(OpCode::loopback_up) < at(OpCode::redirect_up));
+            CHECK(at(OpCode::redirect_up) < static_cast<long>(order.size()));
+            const auto needs = setup_needs(c->plan);
+            CHECK(needs.namespaces.any(ns_type::net));
+            CHECK(needs.caps.any(Caps::of(cap_num::net_admin)));
+            CHECK(c->guarantees.mechanism(CapId::net_isolation) == std::string_view{"netns+redirect"});
+            // the port allowlist stays a Landlock wall at the guest's connect().
+            CHECK(c->plan.has(OpCode::landlock_net_rule));
+        }
+        // never the host's network instead
+        HostCapabilities no_netns = HostCapabilities::modern_linux();
+        no_netns.net_namespaces = false;
+        CHECK(!compile(pol().connect("", 443).redirected_netns().seal(), no_netns).has_value());
+        // nothing allowed: an empty netns, no uplink
+        auto empty = compile(pol().redirected_netns().seal(), HostCapabilities::modern_linux());
+        CHECK((empty && !empty->plan.has(OpCode::redirect_up)));
+    }
+
     // -- profiles are sane -------------------------------------------------
     {
         auto p = profiles::base();

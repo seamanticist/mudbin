@@ -17,6 +17,7 @@
 // allocation, and every string it hands to a syscall is already nul-terminated
 // inside the arena.
 #include "mudbin/plan/plan.hpp"
+#include "netlink.hpp"
 
 
 #include <cerrno>
@@ -510,6 +511,260 @@ struct LandlockPathBeneathAttr {
 } __attribute__((packed));
 
 constexpr int kLandlockRuleTypePathBeneath = 1;
+
+// ---- redirected network (redirect_up) --------------------------------
+struct NlFail {
+    const char* mech;   // null on success
+    int err;
+};
+
+// send `b` on a fresh netlink socket of `proto` and wait for `acks` positive
+// acknowledgements; the first error reply fails the whole exchange.
+NlFail nl_exchange(int proto, const nl::Buf& b, int acks, const char* mech) {
+    if (b.overflow) return {mech, ENOBUFS};
+    constexpr long kAfNetlink = 16, kSockRaw = 3, kSockCloexec = 0x80000;
+    const long fd = sys(SYS_socket, kAfNetlink, kSockRaw | kSockCloexec, proto);
+    if (fd < 0) return {mech, errno};
+    // an unbound netlink socket writes to the kernel (pid 0).
+    if (sys(SYS_write, fd, reinterpret_cast<long>(b.data), static_cast<long>(b.len)) != static_cast<long>(b.len)) {
+        const int e = errno;
+        sys(SYS_close, fd);
+        return {mech, e};
+    }
+    alignas(4) unsigned char in[4096];
+    while (acks > 0) {
+        const long n = sys(SYS_read, fd, reinterpret_cast<long>(in), sizeof in);
+        if (n <= 0) {
+            const int e = n < 0 ? errno : EPROTO;
+            sys(SYS_close, fd);
+            return {mech, e};
+        }
+        for (long at = 0; at + 16 <= n;) {
+            std::uint32_t len = 0;
+            std::uint16_t type = 0;
+            std::memcpy(&len, in + at, 4);
+            std::memcpy(&type, in + at + 4, 2);
+            if (len < 16 || at + static_cast<long>(len) > n) break;
+            if (type == nl::kMsgError && len >= 20) {
+                std::int32_t error = 0;
+                std::memcpy(&error, in + at + 16, 4);
+                if (error != 0) {
+                    sys(SYS_close, fd);
+                    return {mech, -error};
+                }
+                --acks;
+            }
+            at += static_cast<long>((len + 3) & ~3u);
+        }
+    }
+    sys(SYS_close, fd);
+    return {nullptr, 0};
+}
+
+constexpr char kUplink[] = "uplink";
+
+// the nftables rule bodies. every integer is big-endian; register 1 throughout.
+void nft_expr_meta_l4proto(nl::Buf& b) {
+    const auto e = b.nest(1);
+    b.attr_str(1, "meta");
+    const auto d = b.nest(2);
+    b.attr_be32(1, 1);    // DREG
+    b.attr_be32(2, 16);   // NFT_META_L4PROTO
+    b.end_nest(d);
+    b.end_nest(e);
+}
+void nft_expr_payload(nl::Buf& b, std::uint32_t base, std::uint32_t offset, std::uint32_t len) {
+    const auto e = b.nest(1);
+    b.attr_str(1, "payload");
+    const auto d = b.nest(2);
+    b.attr_be32(1, 1);
+    b.attr_be32(2, base);
+    b.attr_be32(3, offset);
+    b.attr_be32(4, len);
+    b.end_nest(d);
+    b.end_nest(e);
+}
+void nft_expr_cmp(nl::Buf& b, std::uint32_t op, const void* value, std::size_t n) {
+    const auto e = b.nest(1);
+    b.attr_str(1, "cmp");
+    const auto d = b.nest(2);
+    b.attr_be32(1, 1);    // SREG
+    b.attr_be32(2, op);   // NFT_CMP_EQ 0, NEQ 1
+    const auto v = b.nest(3);
+    b.attr(1, value, n);  // NFTA_DATA_VALUE
+    b.end_nest(v);
+    b.end_nest(d);
+    b.end_nest(e);
+}
+void nft_expr_redir(nl::Buf& b, std::uint16_t port) {
+    const unsigned char be[2] = {static_cast<unsigned char>(port >> 8), static_cast<unsigned char>(port)};
+    auto e = b.nest(1);
+    b.attr_str(1, "immediate");
+    auto d = b.nest(2);
+    b.attr_be32(1, 1);
+    const auto v = b.nest(2);
+    b.attr(1, be, sizeof be);
+    b.end_nest(v);
+    b.end_nest(d);
+    b.end_nest(e);
+    e = b.nest(1);
+    b.attr_str(1, "redir");
+    d = b.nest(2);
+    b.attr_be32(1, 1);    // NFTA_REDIR_REG_PROTO_MIN
+    b.end_nest(d);
+    b.end_nest(e);
+}
+void nft_expr_reject(nl::Buf& b) {
+    const auto e = b.nest(1);
+    b.attr_str(1, "reject");
+    const auto d = b.nest(2);
+    b.attr_be32(1, 0);    // NFT_REJECT_ICMP_UNREACH
+    const unsigned char code = 3;   // ICMP_PORT_UNREACH: a connected UDP socket sees ECONNREFUSED
+    b.attr(2, &code, 1);
+    b.end_nest(d);
+    b.end_nest(e);
+}
+
+std::uint32_t g_nl_seq = 1;
+std::size_t nft_begin(nl::Buf& b, std::uint16_t msg, std::uint16_t flags) {
+    const auto at = b.begin_msg(static_cast<std::uint16_t>((10 << 8) | msg), flags, g_nl_seq++);
+    const unsigned char gen[4] = {2 /* NFPROTO_IPV4 */, 0, 0, 0};
+    b.put(gen, sizeof gen);
+    return at;
+}
+void nft_chain(nl::Buf& b, const char* name, const char* type, std::int32_t priority) {
+    const auto m = nft_begin(b, 3, nl::kRequest | nl::kAck | nl::kCreate);
+    b.attr_str(1, "jibe");
+    b.attr_str(3, name);
+    const auto h = b.nest(4);
+    b.attr_be32(1, 3);   // NF_INET_LOCAL_OUT
+    b.attr_be32(2, static_cast<std::uint32_t>(priority));
+    b.end_nest(h);
+    b.attr_str(7, type);
+    b.end_msg(m);
+}
+// one rule: expressions written by `body` into NFTA_RULE_EXPRESSIONS.
+template <class Body>
+void nft_rule(nl::Buf& b, const char* chain, Body body) {
+    const auto m = nft_begin(b, 6, nl::kRequest | nl::kAck | nl::kCreate | nl::kAppend);
+    b.attr_str(1, "jibe");
+    b.attr_str(2, chain);
+    const auto x = b.nest(4);
+    body();
+    b.end_nest(x);
+    b.end_msg(m);
+}
+
+// the rules, in the guest's netns. TCP to anything but its own loopback goes
+// to the listener, and so does TCP DNS; UDP DNS goes to the DNS socket; other
+// UDP off the loopback is refused at once (QUIC falls back to TCP).
+NlFail nft_redirect(std::uint16_t tcp_port, std::uint16_t dns_port) {
+    nl::Buf b;
+    const unsigned char tcp = 6, udp = 17, lo = 127, dns[2] = {0, 53};
+    auto batch = [&](std::uint16_t type) {
+        const auto at = b.begin_msg(type, nl::kRequest, g_nl_seq++);
+        const unsigned char gen[4] = {0, 0, 0, 10};   // AF_UNSPEC, v0, res_id NFNL_SUBSYS_NFTABLES (be16)
+        b.put(gen, sizeof gen);
+        b.end_msg(at);
+    };
+    batch(16);   // NFNL_MSG_BATCH_BEGIN
+    {
+        const auto m = nft_begin(b, 0, nl::kRequest | nl::kAck | nl::kCreate);
+        b.attr_str(1, "jibe");
+        b.end_msg(m);
+    }
+    nft_chain(b, "nat", "nat", -100);
+    nft_chain(b, "udp", "filter", -150);   // before nat: it sees the original port
+    constexpr std::uint32_t kNetwork = 1, kTransport = 2, kEq = 0, kNeq = 1;
+    nft_rule(b, "nat", [&] {
+        nft_expr_meta_l4proto(b);
+        nft_expr_cmp(b, kEq, &tcp, 1);
+        nft_expr_payload(b, kTransport, 2, 2);
+        nft_expr_cmp(b, kEq, dns, 2);
+        nft_expr_redir(b, tcp_port);
+    });
+    nft_rule(b, "nat", [&] {
+        nft_expr_meta_l4proto(b);
+        nft_expr_cmp(b, kEq, &tcp, 1);
+        nft_expr_payload(b, kNetwork, 16, 1);   // first byte of the destination
+        nft_expr_cmp(b, kNeq, &lo, 1);
+        nft_expr_redir(b, tcp_port);
+    });
+    nft_rule(b, "nat", [&] {
+        nft_expr_meta_l4proto(b);
+        nft_expr_cmp(b, kEq, &udp, 1);
+        nft_expr_payload(b, kTransport, 2, 2);
+        nft_expr_cmp(b, kEq, dns, 2);
+        nft_expr_redir(b, dns_port);
+    });
+    nft_rule(b, "udp", [&] {
+        nft_expr_meta_l4proto(b);
+        nft_expr_cmp(b, kEq, &udp, 1);
+        nft_expr_payload(b, kTransport, 2, 2);
+        nft_expr_cmp(b, kNeq, dns, 2);
+        nft_expr_payload(b, kNetwork, 16, 1);
+        nft_expr_cmp(b, kNeq, &lo, 1);
+        // the DNS socket's replies still carry its loopback source here (the
+        // source is restored at post-routing); the guest's own UDP never does.
+        nft_expr_payload(b, kNetwork, 12, 1);
+        nft_expr_cmp(b, kNeq, &lo, 1);
+        nft_expr_reject(b);
+    });
+    batch(17);   // NFNL_MSG_BATCH_END
+    return nl_exchange(12 /* NETLINK_NETFILTER */, b, 7, "redirect: nftables");
+}
+
+// the uplink: a dummy device, up, 10.0.2.15/24, and the IPv4 default route.
+NlFail uplink_up() {
+    constexpr std::uint16_t kNew = nl::kRequest | nl::kAck | nl::kCreate | nl::kExcl;
+    {
+        nl::Buf b;
+        const auto m = b.begin_msg(16 /* RTM_NEWLINK */, kNew, g_nl_seq++);
+        struct { unsigned char family, pad; std::uint16_t type; std::int32_t index; std::uint32_t flags, change; }
+            ifi{0, 0, 0, 0, 1 /* IFF_UP */, 1};
+        b.put(&ifi, sizeof ifi);
+        b.attr_str(3, kUplink);   // IFLA_IFNAME
+        const auto li = b.nest(18);   // IFLA_LINKINFO
+        b.attr_str(1, "dummy");      // IFLA_INFO_KIND
+        b.end_nest(li);
+        b.end_msg(m);
+        if (const auto f = nl_exchange(0 /* NETLINK_ROUTE */, b, 1, "redirect: uplink"); f.mech) return f;
+    }
+    std::int32_t index = 0;
+    {
+        struct { char name[16]; std::int32_t index; char pad[20]; } ifr{};
+        std::memcpy(ifr.name, kUplink, sizeof kUplink);
+        const long s = sys(SYS_socket, 2 /* AF_INET */, 2 /* SOCK_DGRAM */ | 0x80000, 0);
+        if (s < 0) return {"redirect: ifindex", errno};
+        const long rc = sys(SYS_ioctl, s, 0x8933 /* SIOCGIFINDEX */, reinterpret_cast<long>(&ifr));
+        const int e = errno;
+        sys(SYS_close, s);
+        if (rc < 0) return {"redirect: ifindex", e};
+        index = ifr.index;
+    }
+    const unsigned char addr[4] = {10, 0, 2, 15};
+    {
+        nl::Buf b;
+        const auto m = b.begin_msg(20 /* RTM_NEWADDR */, kNew, g_nl_seq++);
+        struct { unsigned char family, prefix, flags, scope; std::int32_t index; } ifa{2, 24, 0, 0, index};
+        b.put(&ifa, sizeof ifa);
+        b.attr(2, addr, sizeof addr);   // IFA_LOCAL
+        b.attr(1, addr, sizeof addr);   // IFA_ADDRESS
+        b.end_msg(m);
+        if (const auto f = nl_exchange(0, b, 1, "redirect: address"); f.mech) return f;
+    }
+    {
+        nl::Buf b;
+        const auto m = b.begin_msg(24 /* RTM_NEWROUTE */, kNew, g_nl_seq++);
+        // AF_INET, default, main table, static, link scope, unicast
+        const unsigned char rtm[12] = {2, 0, 0, 0, 254, 4, 253, 1, 0, 0, 0, 0};
+        b.put(rtm, sizeof rtm);
+        b.attr(4, &index, sizeof index);   // RTA_OIF
+        b.end_msg(m);
+        if (const auto f = nl_exchange(0, b, 1, "redirect: route"); f.mech) return f;
+    }
+    return {nullptr, 0};
+}
 
 // add a path_beneath rule on `fd`. landlock rejects directory-only rights on a
 // regular file and the compiler cannot know which a path is (the plan may be
@@ -1432,6 +1687,31 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 }
                 if (sys(SYS_prlimit64, 0, op.resource, reinterpret_cast<long>(&rl), 0) < 0)
                     return die(Errc::permission_denied, "setrlimit", errno);
+                return true;
+            }
+            case OpCode::redirect_up: {
+                RedirectOp op{};
+                if (!decode(payload, op) || fds.proxy_port == 0)
+                    return die(Errc::invalid_policy, "redirect: no listener", 0);
+                // the DNS socket first: the rules name its port.
+                struct { std::uint16_t family, port; unsigned char addr[4]; char zero[8]; } sa{2, 0, {127, 0, 0, 1}, {}};
+                const long dfd = sys(SYS_socket, 2 /* AF_INET */, 2 /* SOCK_DGRAM */ | 0x80000, 0);
+                if (dfd < 0) return die(Errc::io_error, "redirect: dns socket", errno);
+                std::uint32_t len = sizeof sa;
+                if (sys(SYS_bind, dfd, reinterpret_cast<long>(&sa), sizeof sa) < 0 ||
+                    sys(SYS_getsockname, dfd, reinterpret_cast<long>(&sa), reinterpret_cast<long>(&len)) < 0) {
+                    const int e = errno;
+                    sys(SYS_close, dfd);
+                    return die(Errc::io_error, "redirect: dns socket", e);
+                }
+                const std::uint16_t dns_port = static_cast<std::uint16_t>(((sa.port & 0xff) << 8) | (sa.port >> 8));
+                NlFail f = uplink_up();
+                if (!f.mech) f = nft_redirect(fds.proxy_port, dns_port);
+                if (f.mech) {
+                    sys(SYS_close, dfd);
+                    return die(Errc::permission_denied, f.mech, f.err);
+                }
+                fds.dns_fd = static_cast<int>(dfd);
                 return true;
             }
             case OpCode::loopback_up: {
