@@ -1,5 +1,7 @@
 #include "mudbin/plan/spawn.hpp"
 
+#include "setup_report.hpp"
+
 
 #include <string_view>
 #include <cerrno>
@@ -69,6 +71,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "bind_target: mkdir",
         "bind_target: mkdir (confined)",
         "bind_target: touch",
+        "broker-fork",
         "broker: NOTIF_ADDFD",
         "broker: NOTIF_RECV",
         "broker: NOTIF_SEND",
@@ -87,6 +90,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "cgroup: write",
         "cgroups are linux-only",
         "chdir",
+        "clone3",
         "close_range",
         "detach_tree",
         "detach_tree: open_tree",
@@ -98,7 +102,6 @@ std::string_view static_mechanism(const char* got) noexcept {
         "enter_tree: no tree fd",
         "enter_tree: open_tree",
         "enter_tree: setns",
-        "fork",
         "hardened: landlock",
         "hardened: seccomp",
         "hardened: user namespaces",
@@ -253,7 +256,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
 
     // CLONE_PIDFD gives us a race-free handle on the child. without it, a pid
     // can be reused between exit and wait, and we would be signalling a
-    // stranger. fall back only if the kernel refuses.
+    // stranger.
     int pidfd = -1;
     // where this process's argv strings live. the in-namespace shepherd is a
     // fork of us that never execs, so the guest could read the supervisor's
@@ -294,21 +297,17 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
     args.pidfd = reinterpret_cast<std::uint64_t>(&pidfd);
     args.exit_signal = SIGCHLD;
 
-    long pid = ::syscall(SYS_clone3, &args, sizeof args);
+    const long pid = ::syscall(SYS_clone3, &args, sizeof args);
     if (pid < 0) {
-        pidfd = -1;
-        pid = ::fork();
-        if (pid < 0) {
-            const int err = errno;
-            ::close(report[0]);
-            ::close(report[1]);
-            if (use_cgroup) {
-                ::close(gate[0]);
-                ::close(gate[1]);
-            }
-            close_relay();
-            return std::unexpected(Error{Errc::spawn_failed, "fork", err});
+        const int err = errno;
+        ::close(report[0]);
+        ::close(report[1]);
+        if (use_cgroup) {
+            ::close(gate[0]);
+            ::close(gate[1]);
         }
+        close_relay();
+        return std::unexpected(Error{Errc::spawn_failed, "clone3", err});
     }
 
     if (pid == 0) {
@@ -384,12 +383,8 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                 reserve(cmd.fds[i].parent_fd);
         }
 
-        struct Failure {
-            int stage;  // 0 = plan, 1 = exec
-            int code;
-            int sys_errno;
-            char mech[32];
-        } f{};
+        detail::SetupFailure f{};
+        f.code = static_cast<int>(Errc::spawn_failed);
 
         // wait for the parent to put us in our cgroup. a single byte, or EOF if
         // the parent gave up. this must happen BEFORE any of the sandbox setup
@@ -420,21 +415,15 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         // guest's stdin pipe held there means the guest never reads EOF, and
         // a long-lived child (an MCP server) cannot be told to finish.
         int shepherd_keep_fd = -1;
-        // close every fd >= 3 except `keep`. raw close_range (5.9+); a loop
-        // where it is missing. async-signal-safe either way.
+        // close every fd >= 3 except `keep`. a process that cannot must not wait here holding
+        // the caller's descriptors: its exit takes the box down.
         auto close_inherited = [](int keep) {
             constexpr long kSysCloseRange = 436;
             constexpr unsigned kMax = ~0u;
-            bool ok = true;
-            if (keep > 3)
-                ok = ::syscall(kSysCloseRange, 3u, static_cast<unsigned>(keep - 1), 0u) == 0;
-            if (ok) {
-                const unsigned from = keep >= 3 ? static_cast<unsigned>(keep + 1) : 3u;
-                ok = ::syscall(kSysCloseRange, from, kMax, 0u) == 0;
-            }
-            if (!ok)
-                for (int fd = 3; fd < 4096; ++fd)
-                    if (fd != keep) ::close(fd);
+            const unsigned from = keep >= 3 ? static_cast<unsigned>(keep + 1) : 3u;
+            if ((keep > 3 && ::syscall(kSysCloseRange, 3u, static_cast<unsigned>(keep - 1), 0u) != 0) ||
+                ::syscall(kSysCloseRange, from, kMax, 0u) != 0)
+                ::_exit(kExitPlanFailed);
         };
 
         // PROXY LISTENER HANDOFF, before the fork into the pid namespace.
@@ -678,6 +667,8 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                     ::_exit(0);
                 }
                 helper = static_cast<pid_t>(hp);
+                // without it nobody would answer the filter, and the guest would wait for good.
+                if (hp < 0) st = std::unexpected(Error{Errc::spawn_failed, "broker-fork", errno});
             }
 
             // NOW install the filter. the helper is already running and shares
@@ -756,10 +747,12 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                 maps[n].child_fd = child;
                 ++n;
             };
+            bool fd_ok = true;
             int devnull = -1;
             auto resolve = [&](int v) {
                 if (v != Command::kDevNull) return v;
                 if (devnull < 0) devnull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+                if (devnull < 0) fd_ok = false;   // else the guest would keep the caller's stdio
                 return devnull;
             };
             add(resolve(cmd.stdin_fd), 0);
@@ -776,14 +769,14 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                 if (maps[i].child_fd > highest) highest = maps[i].child_fd;
 
             // phase 1: lift every source clear of the destination range.
-            for (int i = 0; i < n; ++i) {
+            for (int i = 0; fd_ok && i < n; ++i) {
                 if (maps[i].parent_fd > highest) continue;
                 int moved = ::fcntl(maps[i].parent_fd, F_DUPFD_CLOEXEC, highest + 1);
-                if (moved >= 0) maps[i].parent_fd = moved;
+                if (moved < 0) fd_ok = false;   // else a later dup2 could overwrite it first
+                else maps[i].parent_fd = moved;
             }
             // phase 2: place them, and clear CLOEXEC so they survive execve.
-            bool fd_ok = true;
-            for (int i = 0; i < n; ++i) {
+            for (int i = 0; fd_ok && i < n; ++i) {
                 if (::dup2(maps[i].parent_fd, maps[i].child_fd) < 0) {
                     fd_ok = false;
                     break;
@@ -791,8 +784,9 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                 ::fcntl(maps[i].child_fd, F_SETFD, 0);
             }
             if (!fd_ok) {
-                f.stage = 2;
+                f.stage = 0;
                 f.sys_errno = errno;
+                for (int k = 0; k < 4; ++k) f.mech[k] = "dup2"[k];
                 ssize_t ignored = ::write(report[1], &f, sizeof f);
                 (void)ignored;
                 ::_exit(kExitPlanFailed);
@@ -839,110 +833,27 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         ::close(gate[1]);
     }
 
-    struct Failure {
-        int stage, code, sys_errno;
-        char mech[32];
-    } f{};
-
-    // recvmsg, because the shepherd may relay the seccomp listener as ancillary
-    // data. a plain failure report arrives the same way.
-    //
-    // bounded: setup takes well under a second, but a guest that blocks in it
-    // (a bind or stat on a dead FUSE/NFS mount) would otherwise hold this
-    // call forever, and the caller's timeouts only start once we return.
-    {
-        constexpr int kSetupTimeoutMs = 30'000;
-        struct pollfd pfd{report[0], POLLIN, 0};
-        int pr;
-        do pr = ::poll(&pfd, 1, kSetupTimeoutMs); while (pr < 0 && errno == EINTR);
-        if (pr == 0) {
-            // the in-namespace shepherd is pid 1 there, so killing the outer
-            // child (whose death it tracks) takes the rest; the cgroup covers a
-            // host with no pidns.
-            if (use_cgroup && cg.kill_supported()) (void)cg.kill();
-            ::kill(static_cast<pid_t>(pid), SIGKILL);
-            int st = 0;
-            ::waitpid(static_cast<pid_t>(pid), &st, 0);
-            ::close(report[0]);
-            if (pidfd >= 0) ::close(pidfd);
-            return std::unexpected(Error{Errc::spawn_failed, "setup timed out", ETIMEDOUT});
-        }
-    }
-    int received_fd = -1;
-    int proxy_fd = -1;
-    int dns_fd = -1, proxy6_fd = -1, dns6_fd = -1;
-    std::uint16_t proxy_port = 0;
-    std::uint64_t proxy_netns_ino = 0;
-    ssize_t n;
-    // the proxy listener, when the plan opened one, is sent FIRST and tagged
-    // 'P' so it cannot be confused with the broker handoff or a failure
-    // report. peek at the bytes alone: if the first message is not ours, leave it
-    // for the read below untouched. a peek that asks for the descriptors too
-    // installs a copy of each, which nobody would ever close.
-    if (plan.has(OpCode::loopback_up)) {
-        char tag[11] = {};
-        struct iovec piov{};
-        piov.iov_base = tag;
-        piov.iov_len = sizeof tag;
-        union {
-            char buf[CMSG_SPACE(4 * sizeof(int))];
-            struct cmsghdr align;
-        } pu{};
-        struct msghdr pmsg{};
-        pmsg.msg_iov = &piov;
-        pmsg.msg_iovlen = 1;
-        pmsg.msg_control = pu.buf;
-        pmsg.msg_controllen = sizeof pu.buf;
-        ssize_t pn;
-        do pn = ::recv(report[0], tag, sizeof tag, MSG_PEEK);
-        while (pn < 0 && errno == EINTR);
-        if (pn == sizeof tag && tag[0] == 'P') {
-            // ours: take it for real this time.
-            do pn = ::recvmsg(report[0], &pmsg, MSG_CMSG_CLOEXEC);
-            while (pn < 0 && errno == EINTR);
-            if (pn == sizeof tag && !(pmsg.msg_flags & MSG_CTRUNC))
-                if (struct cmsghdr* cm = CMSG_FIRSTHDR(&pmsg);
-                    cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
-                    (cm->cmsg_len == CMSG_LEN(sizeof(int)) || cm->cmsg_len == CMSG_LEN(2 * sizeof(int)) ||
-                     cm->cmsg_len == CMSG_LEN(4 * sizeof(int)))) {
-                    int got[4] = {-1, -1, -1, -1};
-                    std::memcpy(got, CMSG_DATA(cm), cm->cmsg_len - CMSG_LEN(0));
-                    proxy_fd = got[0];
-                    dns_fd = got[1];
-                    proxy6_fd = got[2];
-                    dns6_fd = got[3];
-                    proxy_port = static_cast<std::uint16_t>(
-                        (static_cast<unsigned char>(tag[1])) |
-                        (static_cast<unsigned char>(tag[2]) << 8));
-                    for (int k = 0; k < 8; ++k)
-                        proxy_netns_ino |= static_cast<std::uint64_t>(
-                                               static_cast<unsigned char>(tag[3 + k]))
-                                           << (8 * k);
-                }
-        }
-    }
-    {
-        struct iovec iov{};
-        iov.iov_base = &f;
-        iov.iov_len = sizeof f;
-        union {
-            char buf[CMSG_SPACE(sizeof(int))];
-            struct cmsghdr align;
-        } u{};
-        struct msghdr msg{};
-        msg.msg_iov = &iov;
-        msg.msg_iovlen = 1;
-        msg.msg_control = u.buf;
-        msg.msg_controllen = sizeof u.buf;
-        do n = ::recvmsg(report[0], &msg, MSG_CMSG_CLOEXEC); while (n < 0 && errno == EINTR);
-        // the shepherd sends exactly one SCM_RIGHTS message carrying one fd,
-        // so read that header and check it fully instead of walking a list.
-        // a truncated control buffer means the fd was dropped: treat as none.
-        if (n > 0 && !(msg.msg_flags & MSG_CTRUNC))
-            if (struct cmsghdr* cm = CMSG_FIRSTHDR(&msg);
-                cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_RIGHTS &&
-                cm->cmsg_len == CMSG_LEN(sizeof received_fd))
-                std::memcpy(&received_fd, CMSG_DATA(cm), sizeof received_fd);
+    // bounded: setup takes well under a second, but a guest that blocks in it (a bind or stat
+    // on a dead FUSE/NFS mount) would otherwise hold this call forever, and the caller's
+    // timeouts only start once we return.
+    constexpr std::int64_t kSetupTimeoutMs = 30'000;
+    const auto r = detail::receive_setup(report[0], plan.has(OpCode::loopback_up),
+                                         detail::monotonic_ms() + kSetupTimeoutMs);
+    const auto close_received = [&] {
+        for (int fd : {r.proxy_fd, r.dns_fd, r.proxy6_fd, r.dns6_fd, r.notify_fd})
+            if (fd >= 0) ::close(fd);
+    };
+    if (r.timed_out) {
+        // the in-namespace shepherd is pid 1 there, so killing the outer child (whose death it
+        // tracks) takes the rest; the cgroup covers a host with no pidns.
+        if (use_cgroup && cg.kill_supported()) (void)cg.kill();
+        ::kill(static_cast<pid_t>(pid), SIGKILL);
+        int st = 0;
+        ::waitpid(static_cast<pid_t>(pid), &st, 0);
+        ::close(report[0]);
+        if (pidfd >= 0) ::close(pidfd);
+        close_received();
+        return std::unexpected(Error{Errc::spawn_failed, "setup timed out", ETIMEDOUT});
     }
     ::close(report[0]);
 
@@ -951,26 +862,26 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
     // the helper shares the guest's fd table, which is why no pidfd_getfd dance
     // is needed: the number the guest got is already valid in the helper.
 
-    if (received_fd >= 0 && n == 1)
-        return Spawned{static_cast<int>(pid), pidfd, received_fd, proxy_fd, proxy_port,
-                       proxy_netns_ino, dns_fd, proxy6_fd, dns6_fd};
+    if (r.notify_fd >= 0 && r.bytes == 1)
+        return Spawned{static_cast<int>(pid), pidfd, r.notify_fd, r.proxy_fd, r.proxy_port,
+                       r.proxy_netns_ino, r.dns_fd, r.proxy6_fd, r.dns6_fd};
 
-    if (n == static_cast<ssize_t>(sizeof f)) {
+    if (r.bytes == static_cast<long>(sizeof(detail::SetupFailure))) {
+        auto f = r.failure;
         // the child told us why. reap it so we do not leave a zombie, then
         // report the real reason rather than a generic spawn failure.
         int status = 0;
         ::waitpid(static_cast<pid_t>(pid), &status, 0);
         if (pidfd >= 0) ::close(pidfd);
-        if (proxy_fd >= 0) ::close(proxy_fd);
-        for (int fd : {dns_fd, proxy6_fd, dns6_fd}) if (fd >= 0) ::close(fd);
+        close_received();
         f.mech[sizeof(f.mech) - 1] = '\0';
         return std::unexpected(Error{f.stage == 0 ? static_cast<Errc>(f.code) : Errc::spawn_failed,
                                      f.stage == 0 ? static_mechanism(f.mech) : "execve",
                                      f.sys_errno});
     }
 
-    return Spawned{static_cast<int>(pid), pidfd, -1, proxy_fd, proxy_port, proxy_netns_ino, dns_fd, proxy6_fd,
-                   dns6_fd};
+    return Spawned{static_cast<int>(pid), pidfd, -1, r.proxy_fd, r.proxy_port, r.proxy_netns_ino,
+                   r.dns_fd, r.proxy6_fd, r.dns6_fd};
 }
 
 }  // namespace mud

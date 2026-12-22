@@ -97,8 +97,8 @@ part right.
 
 **2. but the remount only affects the top mount.** submounts keep their own
 flags. so `--ro-bind /home /home` on a machine where `/home/x` is its own mount
-left `/home/x` **writable**. mudbin now parses `/proc/self/mountinfo` and
-remounts every mount under the target. verified against bwrap with a real
+left `/home/x` **writable**. mudbin sets the flags on every mount
+under the target in one `mount_setattr(AT_RECURSIVE)`, and refuses to start if it cannot. verified against bwrap with a real
 submount: both refuse the write, and before the fix mudbin allowed it.
 
 **3. remount flags must be OR'd onto the existing ones.** remounting with only

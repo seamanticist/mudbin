@@ -87,11 +87,6 @@ bool write_all(const char* path, const char* data, std::size_t len) {
     return n == static_cast<long>(len);
 }
 
-bool streq(const char* a, const char* b) {
-    while (*a && *a == *b) { ++a; ++b; }
-    return *a == '\0' && *b == '\0';
-}
-
 std::size_t cstr_len(const char* s) {
     std::size_t n = 0;
     while (s[n] != '\0') ++n;
@@ -136,8 +131,8 @@ constexpr std::uint64_t kResolveNoMagiclinks = 0x02;
 // `root_fd` must be an O_PATH fd for the tree root; `rel` is the path with the
 // root prefix stripped, so it is relative and BENEATH can apply.
 //
-// returns -1 with errno set. ENOSYS means the kernel predates openat2 (5.6), and
-// the caller decides what to do about that -- see confined_or_plain_open.
+// returns -1 with errno set. every failure is final: there is no unconfined second try, not
+// even for ENOSYS, which a container's filter can answer on a kernel that has openat2.
 long open_beneath(int root_fd, const char* rel, std::uint64_t flags, std::uint32_t mode) {
     OpenHow how{};
     how.flags = flags;
@@ -193,10 +188,7 @@ long open_guest_root() {
 // THAT fd. a symlink in the middle fails the open rather than being followed.
 //
 // the failure reason comes back through `err` rather than errno, because the
-// close() calls on the way out overwrite errno and the caller has to distinguish
-// "this kernel has no openat2" from "confinement refused this path". reading a
-// clobbered errno would turn the second into the first and silently disable the
-// protection.
+// close() calls on the way out overwrite errno.
 bool mkdir_p_beneath(int root_fd, const char* rel, std::uint32_t mode, char* scratch,
                      std::size_t cap, int* err) {
     *err = 0;
@@ -272,8 +264,7 @@ bool mkdir_p_beneath(int root_fd, const char* rel, std::uint32_t mode, char* scr
 // this is a separate predicate rather than an errno from the resolver on purpose.
 // the first attempt signalled it as ENOENT, but openat2 returns ENOENT for real
 // reasons too, so "is this the root" and "did confinement fail" became
-// indistinguishable -- and the fallback for the former is to proceed unconfined.
-// an ambiguous sentinel on that branch is how a protection quietly turns off.
+// indistinguishable, and the root is made without confinement.
 bool is_guest_root(const char* path) {
     const char* rel = relative_to_guest_root(path);
     return rel != nullptr && rel[0] == '\0';
@@ -291,8 +282,7 @@ bool is_guest_root(const char* path) {
 //
 // on success *dirfd is owned by the caller and must be closed, and *leaf points
 // into `scratch`. on failure *err carries the reason -- via out-param, not errno,
-// because the close() calls here overwrite it and a clobbered errno reads as
-// ENOSYS, which is exactly the value that silently disables confinement.
+// because the close() calls here overwrite it.
 bool resolve_parent_beneath(const char* path, char* scratch, std::size_t cap, int* dirfd,
                             const char** leaf, int* err) {
     *err = 0;
@@ -405,12 +395,8 @@ bool touch_file(const char* path, std::uint32_t mode, char* scratch, std::size_t
         int err = 0;
         bool ok = mkdir_p_beneath(static_cast<int>(root), rel, mode, scratch, cap, &err);
         sys(SYS_close, root);
-        if (ok) return true;
-        // ENOSYS means this kernel predates openat2 (5.6). fall through to the
-        // unconfined path rather than refusing to start -- but ONLY for ENOSYS.
-        // EXDEV and ELOOP are confinement doing its job, and treating them as
-        // "try again without protection" would defeat the entire fix.
-        if (err != ENOSYS) return false;
+        errno = err;
+        return ok;
     }
 
     // make the parent directory first. copy the prefix into the scratch buffer
@@ -820,166 +806,37 @@ long add_beneath_rule(int ll_fd, long fd, std::uint64_t allowed) {
 // /home/x WRITABLE. that is a silent hole, and it is why this parser is here.
 // ---------------------------------------------------------------------------
 
-// the flags we care about preserving. dropping one during a remount would
-// LOOSEN the mount, so the new flags are always OR'd onto the current ones.
-struct MountFlags {
-    bool ro{false};
-    bool nosuid{false};
-    bool nodev{false};
-    bool noexec{false};
-    bool noatime{false};
-    bool nodiratime{false};
-    bool relatime{false};
-
-    std::uint64_t to_ms() const {
-        std::uint64_t f = 0;
-        if (ro) f |= 1;            // MS_RDONLY
-        if (nosuid) f |= 2;        // MS_NOSUID
-        if (nodev) f |= 4;         // MS_NODEV
-        if (noexec) f |= 8;        // MS_NOEXEC
-        if (noatime) f |= 1024;    // MS_NOATIME
-        if (nodiratime) f |= 2048; // MS_NODIRATIME
-        if (relatime) f |= 1ull << 21;  // MS_RELATIME
-        return f;
+// may an optional bind fail this way? only when there is nothing at the path to protect: it is
+// absent, out of reach, a dead mount, or the other kind (a mask tries both). anything else (the
+// mount limit, no memory, a refusal) would leave a pin writable or a secret unmasked, unnoticed.
+constexpr bool nothing_there(int err, bool remount) {
+    switch (err) {
+        case ENOENT: case ENOTDIR: case EISDIR: case EACCES: case ELOOP:
+        case ENOTCONN: case ESTALE: case EIO: return true;
+        case EINVAL: return remount;   // not a mount: its bind was the one that found nothing
+        default: return false;
     }
-};
-
-// does `prefix` cover `path`, component-aware? same rule as the policy layer.
-bool path_covers(const char* prefix, const char* path) {
-    std::size_t pl = cstr_len(prefix);
-    if (pl == 1 && prefix[0] == '/') return true;
-    for (std::size_t i = 0; i < pl; ++i)
-        if (prefix[i] != path[i]) return false;
-    return path[pl] == '\0' || path[pl] == '/';
 }
+// evidence: witnesses
+static_assert(nothing_there(ENOENT, false) && nothing_there(ENOTDIR, false) && nothing_there(EINVAL, true));
+static_assert(!nothing_there(EINVAL, false) && !nothing_there(ENOSPC, false) && !nothing_there(ENOMEM, false) &&
+              !nothing_there(EPERM, false) && !nothing_there(EPERM, true) && !nothing_there(ENOSYS, true));
 
-// unescape a mountinfo field in place: the kernel octal-escapes space, tab,
-// newline and backslash. a path with a space in it would otherwise be truncated,
-// and a mount we fail to see is a mount we fail to lock down.
-void unescape_inplace(char* s) {
-    char* w = s;
-    for (char* r = s; *r; ) {
-        if (r[0] == '\\' && r[1] >= '0' && r[1] <= '7' && r[2] && r[3]) {
-            *w++ = static_cast<char>(((r[1] - '0') << 6) | ((r[2] - '0') << 3) | (r[3] - '0'));
-            r += 4;
-        } else {
-            *w++ = *r++;
-        }
+// add `add` (MS_RDONLY, NOSUID, NODEV, NOEXEC) to every mount at or under `target`, keeping
+// what each already has: mount_setattr with AT_RECURSIVE. all of them or none.
+bool remount_tree(const char* target, std::uint64_t add) {
+    // these four MS_* bits and their MOUNT_ATTR_* have the same values.
+    if (add & ~std::uint64_t{0xf}) {
+        errno = EINVAL;
+        return false;
     }
-    *w = '\0';
-}
-
-// remount every mount at or under `target` with `add` OR'd into its existing
-// flags. allocation-free: reads mountinfo into a caller buffer and works in
-// place.
-//
-// returns false only on a failure that matters. a submount we cannot read is
-// one the guest cannot reach either, so EACCES is ignored -- that is
-// bubblewrap's reasoning and it is sound.
-// the same thing in one syscall (5.12+): mount_setattr with AT_RECURSIVE sets
-// attr_set on every mount in the subtree and keeps what each already had, so
-// an existing noexec survives just as in the walk below. the walk rereads
-// mountinfo per bind, which is O(binds x mounts) and took seconds on a
-// workspace with a few thousand protected paths. false means "use the walk".
-bool remount_tree_fast(const char* target, std::uint64_t add) {
-#ifndef SYS_mount_setattr
-    (void)target; (void)add;
-    return false;
-#else
     struct MountAttr {
         std::uint64_t attr_set, attr_clr, propagation, userns_fd;
     } attr{};
-    // MS_* to MOUNT_ATTR_*, only the bits remount_recursive adds.
-    if (add & 1) attr.attr_set |= 0x1;   // MS_RDONLY -> MOUNT_ATTR_RDONLY
-    if (add & 2) attr.attr_set |= 0x2;   // MS_NOSUID -> MOUNT_ATTR_NOSUID
-    if (add & 4) attr.attr_set |= 0x4;   // MS_NODEV  -> MOUNT_ATTR_NODEV
-    if (add & 8) attr.attr_set |= 0x8;   // MS_NOEXEC -> MOUNT_ATTR_NOEXEC
-    if (add & ~std::uint64_t{0xf}) return false;   // anything else: the walk
-    constexpr long kAtRecursive = 0x8000;
-    return sys(SYS_mount_setattr, AT_FDCWD, reinterpret_cast<long>(target), kAtRecursive,
+    attr.attr_set = add;
+    constexpr long kSysMountSetattr = 442, kAtRecursive = 0x8000;
+    return sys(kSysMountSetattr, AT_FDCWD, reinterpret_cast<long>(target), kAtRecursive,
                reinterpret_cast<long>(&attr), static_cast<long>(sizeof attr)) == 0;
-#endif
-}
-
-bool remount_tree(const char* target, std::uint64_t add, char* buf, std::size_t cap) {
-    int fd = static_cast<int>(sys(SYS_openat, AT_FDCWD,
-                                 reinterpret_cast<long>("/proc/self/mountinfo"),
-                                 O_RDONLY | O_CLOEXEC, 0));
-    if (fd < 0) return false;
-    long total = 0;
-    for (;;) {
-        long n = sys(SYS_read, fd, reinterpret_cast<long>(buf + total),
-                     static_cast<long>(cap - 1 - static_cast<std::size_t>(total)));
-        if (n <= 0) break;
-        total += n;
-        if (static_cast<std::size_t>(total) >= cap - 1) break;
-    }
-    sys(SYS_close, fd);
-    if (total <= 0) return false;
-    buf[total] = '\0';
-
-    bool all_ok = true;
-    char* line = buf;
-    while (line && *line) {
-        char* eol = nullptr;
-        for (char* p = line; *p; ++p)
-            if (*p == '\n') { eol = p; break; }
-        if (eol) *eol = '\0';
-
-        // mountinfo: id parent major:minor root MOUNTPOINT OPTIONS ...
-        // walk to field 5 (the mount point) and field 6 (the options).
-        char* f[7] = {};
-        int nf = 0;
-        char* p = line;
-        while (nf < 7 && *p) {
-            f[nf++] = p;
-            while (*p && *p != ' ') ++p;
-            if (*p == ' ') *p++ = '\0';
-        }
-        if (nf >= 6) {
-            char* mp = f[4];
-            char* opts = f[5];
-            unescape_inplace(mp);
-
-            if (path_covers(target, mp)) {
-                // parse the existing flags. these MUST be preserved: remounting
-                // with only our own flags would drop e.g. an existing noexec,
-                // which loosens the mount rather than tightening it.
-                MountFlags cur;
-                char* o = opts;
-                while (o && *o) {
-                    char* comma = nullptr;
-                    for (char* q = o; *q; ++q)
-                        if (*q == ',') { comma = q; break; }
-                    if (comma) *comma = '\0';
-                    if (streq(o, "ro")) cur.ro = true;
-                    else if (streq(o, "nosuid")) cur.nosuid = true;
-                    else if (streq(o, "nodev")) cur.nodev = true;
-                    else if (streq(o, "noexec")) cur.noexec = true;
-                    else if (streq(o, "noatime")) cur.noatime = true;
-                    else if (streq(o, "nodiratime")) cur.nodiratime = true;
-                    else if (streq(o, "relatime")) cur.relatime = true;
-                    o = comma ? comma + 1 : nullptr;
-                }
-
-                std::uint64_t current = cur.to_ms();
-                std::uint64_t want = current | add;
-                if (want != current) {
-                    constexpr std::uint64_t kBindRemount = 4096 | 32 | 32768;  // BIND|REMOUNT|SILENT
-                    if (sys(SYS_mount, reinterpret_cast<long>("none"),
-                            reinterpret_cast<long>(mp), 0,
-                            static_cast<long>(kBindRemount | want), 0) < 0) {
-                        // a mount we cannot read is a mount the guest cannot
-                        // reach, so EACCES is safe to skip. anything else means
-                        // we failed to lock down something reachable.
-                        if (errno != EACCES) all_ok = false;
-                    }
-                }
-            }
-        }
-        line = eol ? eol + 1 : nullptr;
-    }
-    return all_ok;
 }
 
 }  // namespace
@@ -1150,11 +1007,7 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                         if (rc < 0 && merr != EEXIST) return die(Errc::io_error, "mkdir", merr);
                         return true;
                     }
-                    // ONLY a kernel without openat2 falls back. every other
-                    // failure is confinement refusing, and must stay fatal --
-                    // treating a refusal as "retry without protection" would
-                    // defeat the entire change.
-                    if (err != ENOSYS) return die(Errc::io_error, "mkdir (confined)", err);
+                    return die(Errc::io_error, "mkdir (confined)", err);
                 }
 
                 if (!mkdir_p(path, op.mode, scratch, sizeof scratch))
@@ -1302,8 +1155,7 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                                 return die(Errc::io_error, "bind_target: mkdir", merr);
                             return true;
                         }
-                        if (err != ENOSYS)
-                            return die(Errc::io_error, "bind_target: mkdir (confined)", err);
+                        return die(Errc::io_error, "bind_target: mkdir (confined)", err);
                     }
                     if (!mkdir_p(dst, 0755, scratch, sizeof scratch))
                         return die(Errc::io_error, "bind_target: mkdir", errno);
@@ -1342,9 +1194,7 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                             return die(Errc::io_error, "symlink", serr);
                         return true;
                     }
-                    // only a kernel without openat2 falls back to the unconfined
-                    // path. a refusal is confinement working.
-                    if (err != ENOSYS) return die(Errc::io_error, "symlink (confined)", err);
+                    return die(Errc::io_error, "symlink (confined)", err);
                 }
 
                 if (sys(SYS_symlinkat, reinterpret_cast<long>(tgt), AT_FDCWD,
@@ -1362,10 +1212,9 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 const char* dat = op.data.len ? cstr(op.data) : nullptr;
                 if (!src || !tgt || !fst) return die(Errc::invalid_policy, "mount", 0);
 
-                // our own "may fail" bit, above the kernel's flag range. a
-                // device node missing on this host, or a --bind-try whose
-                // source is absent, is not a security failure: the path simply
-                // is not there, which is the safe direction.
+                // our own "may fail" bit, above the kernel's flag range. for a bind it
+                // covers a path that is not there (see nothing_there); for a new
+                // filesystem (devpts) any failure, which only takes something away.
                 constexpr std::uint64_t kOptional = 1ull << 56;
                 const bool optional = (op.flags & kOptional) != 0;
                 const std::uint64_t flags = op.flags & ~kOptional;
@@ -1373,7 +1222,9 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 if (sys(SYS_mount, reinterpret_cast<long>(src), reinterpret_cast<long>(tgt),
                         reinterpret_cast<long>(fst), static_cast<long>(flags),
                         reinterpret_cast<long>(dat)) < 0) {
-                    if (!optional) return die(Errc::permission_denied, "mount", errno);
+                    constexpr std::uint64_t kBind = 4096, kRemount = 32;
+                    if (!optional || ((flags & kBind) && !nothing_there(errno, (flags & kRemount) != 0)))
+                        return die(Errc::permission_denied, "mount", errno);
                 }
                 return true;
             }
@@ -1387,12 +1238,9 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 const bool optional = (op.add_flags & kOptional) != 0;
                 const std::uint64_t add = op.add_flags & ~kOptional;
 
-                // a generous buffer: mountinfo on a desktop is a few KB, and we
-                // cannot allocate here, so it is on the stack. if it does not
-                // fit we fail rather than lock down only the mounts we saw.
-                char mi[64 * 1024];
-                if (!remount_tree_fast(tgt, add) && !remount_tree(tgt, add, mi, sizeof mi)) {
-                    if (!optional) return die(Errc::permission_denied, "remount_rec", errno);
+                if (!remount_tree(tgt, add)) {
+                    if (!optional || !nothing_there(errno, true))
+                        return die(Errc::permission_denied, "remount_rec", errno);
                 }
                 return true;
             }
@@ -1452,16 +1300,13 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                                        O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, op.perms);
                     int err = errno;
                     sys(SYS_close, root);
-                    // only a kernel without openat2 falls back. a refusal is the
-                    // protection working and must stay a failure.
-                    if (out < 0 && err != ENOSYS)
-                        return die(Errc::io_error, "write_fd: open dest (confined)", err);
-                }
-                if (out < 0)
+                    if (out < 0) return die(Errc::io_error, "write_fd: open dest (confined)", err);
+                } else {
                     out = sys(SYS_openat, AT_FDCWD, reinterpret_cast<long>(write_to),
                               O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
                               static_cast<long>(op.perms));
-                if (out < 0) return die(Errc::io_error, "write_fd: open dest", errno);
+                    if (out < 0) return die(Errc::io_error, "write_fd: open dest", errno);
+                }
 
                 // the exact mode, set on the fd we hold. O_CREAT's mode is
                 // masked by the umask (and is ignored when touch_file already
@@ -1888,12 +1733,7 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 constexpr long kPrSetMdwe = 65;
                 constexpr long kRefuseExecGain = 1;
                 if (sys(SYS_prctl, kPrSetMdwe, kRefuseExecGain, 0, 0, 0) < 0) {
-                    // EINVAL on a kernel below 6.3, which simply does not have
-                    // it. the seccomp arg rule is still installed, so this is
-                    // a weaker wall rather than no wall -- compile() records
-                    // the difference, so do not fail the spawn over it.
-                    if (errno != EINVAL && errno != ENOSYS)
-                        return die(Errc::permission_denied, "mdwe", errno);
+                    return die(Errc::permission_denied, "mdwe", errno);
                 }
                 return true;
             }
@@ -1965,12 +1805,7 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 } attr{op.allowed, op.port};
                 if (sys(kSysLandlockAddRule, ll_fd, 2 /* NET_PORT */,
                         reinterpret_cast<long>(&attr), 0) < 0) {
-                    // an older kernel that reported abi>=4 but lacks net support
-                    // gives EINVAL. that is a degradation, not a failure: the
-                    // filesystem rules still hold, and compile() already declined
-                    // to claim `strong` unless every port was expressible.
-                    if (errno != EINVAL)
-                        return die(Errc::permission_denied, "landlock_net_rule", errno);
+                    return die(Errc::permission_denied, "landlock_net_rule", errno);
                 }
                 return true;
             }
