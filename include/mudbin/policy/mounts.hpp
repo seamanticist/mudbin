@@ -649,6 +649,9 @@ class MountPlan {
                 case MountKind::devtmpfs:
                     out.push_back({dest, implied.effective(dest), {}});
                     out.push_back({dest + "/pts", devpts_rights(), {}});
+                    // an upper bound for the layers around a command; its own layer has it
+                    // only with a session of its own (compile).
+                    out.push_back({dest + "/tty", devpts_rights(), {}});
                     break;
                 case MountKind::tmpfs:
                 case MountKind::proc:

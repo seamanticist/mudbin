@@ -63,6 +63,7 @@ Policy<Draft> tree(const Args& a) {
         .bind("/tmp", "/tmp")
         .dev_fs("/dev")
         .workdir(a.ws)
+        .new_session()
         .syscall_profile(std::move(calls));
 }
 

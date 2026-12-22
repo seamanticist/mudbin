@@ -1186,9 +1186,14 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 // listing only: a read-file right here would reach a secret
                 // the tree does not mask (one that appeared after it was built).
                 implied.grant("/", FileRights{FileRights::kReadDir});
-                for (const auto& m : d.mounts.mounts())
-                    if (m.kind == MountKind::devtmpfs)
-                        implied.grant(path::normalize(m.dest) + "/pts", MountPlan::devpts_rights());
+                for (const auto& m : d.mounts.mounts()) {
+                    if (m.kind != MountKind::devtmpfs) continue;
+                    const std::string dev = path::normalize(m.dest);
+                    implied.grant(dev + "/pts", MountPlan::devpts_rights());
+                    // /dev/tty is the caller's controlling terminal: after setsid that can
+                    // only be a pty the guest opened, before it the user's own.
+                    if (d.new_session) implied.grant(dev + "/tty", MountPlan::devpts_rights());
+                }
             }
             // three cases, and the middle one is the interesting one.
             //
