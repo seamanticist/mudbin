@@ -109,24 +109,28 @@ std::string_view static_mechanism(const char* got) noexcept {
         "landlock_add_rule",
         "landlock_add_rule: capability",
         "landlock_add_rule: namespace",
-        "landlock_tree_rule",
-        "redirect: address",
-        "redirect: dns socket",
-        "redirect: ipv6 socket",
-        "redirect: ifindex",
-        "redirect: nftables",
-        "redirect: no listener",
-        "redirect: route",
-        "redirect: uplink",
+        "landlock_create_ruleset",
         "landlock_net",
         "landlock_net: no ruleset",
         "landlock_net_rule",
         "landlock_restrict_self",
+        "landlock_tree_rule",
+        "loopback_up",
+        "loopback_up: bind",
+        "loopback_up: get",
+        "loopback_up: getsockname",
+        "loopback_up: listen",
+        "loopback_up: listen socket",
+        "loopback_up: set",
+        "loopback_up: socket",
+        "mdwe",
         "microvm backend not implemented",
         "mkdir",
         "mkdir (confined)",
+        "mkdir: chmod",
         "mount",
         "no_new_privs",
+        "pid-fork",
         "pipe2 gate",
         "pipe2 relay",
         "pivot2",
@@ -140,6 +144,15 @@ std::string_view static_mechanism(const char* got) noexcept {
         "pivot_root: chdir",
         "pivot_root: chdir /",
         "plan::apply: linux only",
+        "proxy: send",
+        "redirect: address",
+        "redirect: dns socket",
+        "redirect: ifindex",
+        "redirect: ipv6 socket",
+        "redirect: nftables",
+        "redirect: no listener",
+        "redirect: route",
+        "redirect: uplink",
         "remount_rec",
         "seccomp",
         "seccomp: arg rule too large",
@@ -166,6 +179,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "write_fd",
         "write_fd: bind",
         "write_fd: bind target",
+        "write_fd: chmod",
         "write_fd: open dest",
         "write_fd: open dest (confined)",
         "write_fd: read",
@@ -862,8 +876,9 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
     ssize_t n;
     // the proxy listener, when the plan opened one, is sent FIRST and tagged
     // 'P' so it cannot be confused with the broker handoff or a failure
-    // report. MSG_PEEK: if the first message is not ours, leave it for the
-    // read below untouched.
+    // report. peek at the bytes alone: if the first message is not ours, leave it
+    // for the read below untouched. a peek that asks for the descriptors too
+    // installs a copy of each, which nobody would ever close.
     if (plan.has(OpCode::loopback_up)) {
         char tag[11] = {};
         struct iovec piov{};
@@ -879,13 +894,11 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         pmsg.msg_control = pu.buf;
         pmsg.msg_controllen = sizeof pu.buf;
         ssize_t pn;
-        do pn = ::recvmsg(report[0], &pmsg, MSG_PEEK);
+        do pn = ::recv(report[0], tag, sizeof tag, MSG_PEEK);
         while (pn < 0 && errno == EINTR);
         if (pn == sizeof tag && tag[0] == 'P') {
             // ours: take it for real this time.
-            pmsg.msg_controllen = sizeof pu.buf;
-            pmsg.msg_flags = 0;
-            do pn = ::recvmsg(report[0], &pmsg, 0);
+            do pn = ::recvmsg(report[0], &pmsg, MSG_CMSG_CLOEXEC);
             while (pn < 0 && errno == EINTR);
             if (pn == sizeof tag && !(pmsg.msg_flags & MSG_CTRUNC))
                 if (struct cmsghdr* cm = CMSG_FIRSTHDR(&pmsg);
@@ -921,7 +934,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         msg.msg_iovlen = 1;
         msg.msg_control = u.buf;
         msg.msg_controllen = sizeof u.buf;
-        do n = ::recvmsg(report[0], &msg, 0); while (n < 0 && errno == EINTR);
+        do n = ::recvmsg(report[0], &msg, MSG_CMSG_CLOEXEC); while (n < 0 && errno == EINTR);
         // the shepherd sends exactly one SCM_RIGHTS message carrying one fd,
         // so read that header and check it fully instead of walking a list.
         // a truncated control buffer means the fd was dropped: treat as none.

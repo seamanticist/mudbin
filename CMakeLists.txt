@@ -124,6 +124,8 @@ if(MUDBIN_TESTS)
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/x86_audit.sh
                      $<TARGET_FILE:mud_dump_x86>)
   endif()
+  add_test(NAME mechanism_audit
+           COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mechanism_audit.sh ${CMAKE_CURRENT_SOURCE_DIR})
   mudbin_test(escape_test)
   mudbin_test(escape_corpus_test)
   mudbin_test(mount_test)

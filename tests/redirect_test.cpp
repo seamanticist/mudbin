@@ -8,12 +8,15 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <iterator>
 #include <string>
 #include <vector>
 
 #if defined(__linux__)
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -144,6 +147,10 @@ int main(int argc, char** argv) {
     CHECK(c.has_value());
     if (!c) return finish("redirect_test");
     const char* args[] = {self, "guest", nullptr};
+    const auto open_fds = [] {
+        return std::distance(std::filesystem::directory_iterator{"/proc/self/fd"}, std::filesystem::directory_iterator{});
+    };
+    const auto before = open_fds();
     auto sp = spawn(c->plan, Command{self, args, nullptr});
     CHECK(sp.has_value());
     if (!sp) {
@@ -155,6 +162,10 @@ int main(int argc, char** argv) {
     CHECK(sp->dns_fd >= 0);
     CHECK(sp->proxy6_listen_fd >= 0);
     CHECK(sp->dns6_fd >= 0);
+    // the five handed over (these four and the pidfd), no copies, none for a later child.
+    CHECK(open_fds() - before == 5);
+    for (int fd : {sp->proxy_listen_fd, sp->dns_fd, sp->proxy6_listen_fd, sp->dns6_fd})
+        CHECK((::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
 
     // the supervisor: answer until the guest exits.
     std::vector<std::string> seen;
