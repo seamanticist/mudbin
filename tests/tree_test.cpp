@@ -15,6 +15,8 @@
 
 #if defined(__linux__)
 #include <fcntl.h>
+#include <pty.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -38,10 +40,18 @@ struct Args {
     std::string ws, self_dir;
 };
 
+#if defined(__aarch64__)
+constexpr SysNr kIoctl = 29;
+#else
+constexpr SysNr kIoctl = 16;
+#endif
+
 // The command tree, the same policy for the session (to build) and the harness
 // (to enter): read-only system roots, this binary, the workspace with a mask and
 // a read-only pin, and the session's /proc and /tmp.
 Policy<Draft> tree(const Args& a) {
+    auto calls = profiles::compiler();
+    profiles::add_private_ptys(calls, kIoctl);
     auto d = Policy<Draft>{}.ro_bind("/usr", "/usr");
     for (const char* p : {"/lib", "/lib64", "/bin"}) d = std::move(d).bind_try(p, p);
     return std::move(d)
@@ -53,7 +63,30 @@ Policy<Draft> tree(const Args& a) {
         .bind("/tmp", "/tmp")
         .dev_fs("/dev")
         .workdir(a.ws)
-        .syscall_profile(profiles::compiler());
+        .syscall_profile(std::move(calls));
+}
+
+// a program on its own pty, as pexpect or script(1) runs one: the child's /dev/tty is that
+// pty, it cannot type into it (TIOCSTI), and what it writes reaches the parent.
+int own_pty() {
+    int master = -1;
+    const pid_t pid = ::forkpty(&master, nullptr, nullptr, nullptr);
+    if (pid < 0) return 30;
+    if (pid == 0) {
+        const int tty = ::open("/dev/tty", O_RDWR | O_CLOEXEC);
+        if (tty < 0) ::_exit(31);
+        char c = 'x';
+        if (::ioctl(tty, TIOCSTI, &c) == 0 || errno != EPERM) ::_exit(32);
+        ::_exit(::write(tty, "p", 1) == 1 ? 0 : 33);
+    }
+    char got = 0;
+    const bool read_ok = ::read(master, &got, 1) == 1 && got == 'p';
+    int st = 0;
+    ::waitpid(pid, &st, 0);
+    ::close(master);
+    if (!WIFEXITED(st)) return 34;
+    if (WEXITSTATUS(st) != 0) return WEXITSTATUS(st);
+    return read_ok ? 0 : 35;
 }
 
 // What the command sees. 0 = as designed; each other code names one failure.
@@ -77,7 +110,7 @@ int view(const Args& a) {
         if (leaked) return 16;
     }
     if (::access("/proc/self/status", R_OK) != 0) return 17;          // session procfs bound in
-    return 0;
+    return own_pty();
 }
 
 // Landlock ABI 12 as jibe's harness applies it: fs handled with a few rules,
@@ -100,7 +133,8 @@ int confine_harness(const Args& a, const SetupNeeds& needs) {
               rule(::open(a.ws.c_str(), O_PATH | O_CLOEXEC), (1ull << 17) - 1) &&
               rule(::open("/tmp", O_PATH | O_CLOEXEC), (1ull << 17) - 1) &&
               rule(::open("/proc", O_PATH | O_CLOEXEC), (1ull << 17) - 1) &&
-              rule(::open("/dev/null", O_PATH | O_CLOEXEC), kFile);
+              rule(::open("/dev/null", O_PATH | O_CLOEXEC), kFile) &&
+              rule(::openat(kTreeFd, "dev", O_PATH | O_CLOEXEC), kFile | kRead);
     struct Perm { std::uint64_t perms, allowed, quiet; };
     const Perm ns{1, needs.namespaces.bits(), 0}, caps{2, needs.caps.bits(), 0};
     ok = ok && (ns.allowed == 0 || ::syscall(445, fd, 3, &ns, 0) == 0) &&
@@ -121,7 +155,8 @@ int harness(const Args& a, const char* self) {
     // a secret that appears after the tree was built: only Landlock can cover it.
     const int late = ::open((a.ws + "/late.pem").c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
     if (late >= 0) { (void)!::write(late, "late\n", 5); ::close(late); }
-    auto c = compile(tree(a).enter_tree().deny(a.ws + "/late.pem").seal(), host);
+    // masked and denied, as jibe says it: the policy lists the mask, the tree lacks it.
+    auto c = compile(tree(a).mask(a.ws + "/late.pem").enter_tree().deny(a.ws + "/late.pem").seal(), host);
     if (!c) {
         std::fprintf(stderr, "  harness compile: %.*s (errno %d); host userns %d landlock %u\n",
                      static_cast<int>(c.error().mechanism.size()), c.error().mechanism.data(),
@@ -206,7 +241,7 @@ int main(int argc, char** argv) {
             int st = 0;
             ::waitpid(sp->pid, &st, 0);
             const int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness)\n", code);
+            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty)\n", code);
             CHECK(code == 0);
             // the command's /tmp file landed in the session's /tmp.
             CHECK(::access((sess_tmp + "/from_command").c_str(), F_OK) == 0);

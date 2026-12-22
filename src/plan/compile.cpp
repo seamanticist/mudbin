@@ -1261,10 +1261,15 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // denials the tree does not carry (a secret that appeared after it was
         // built) are expanded, listed at the same path in the caller's view, so
         // such a tree binds them where they are. a tree built here gets none.
+        // an explicit denial is never assumed covered: a caller that both masks and
+        // denies a path says the tree does not carry that mask.
         std::set<std::string> tree_masks;
-        if (entering_tree)
+        if (entering_tree) {
             for (const auto& m : d.mounts.mounts())
                 if (m.kind == MountKind::mask) tree_masks.insert(path::normalize(m.dest));
+            for (const auto& g : d.fs.grants())
+                if (g.rights.is_nothing()) tree_masks.erase(path::normalize(g.path));
+        }
         if (!building_tree) {
             // NARROWINGS: a grant with fewer rights than some ancestor grant.
             // Only MASKS are expanded here. A mask needs just read-file taken

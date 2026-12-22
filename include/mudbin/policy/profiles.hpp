@@ -78,6 +78,20 @@ inline void allow_stacked_filter(SyscallPolicy& p, SysNr seccomp_nr) {
     for (SysNr nr : killed) p.deny(nr, 1 /* EPERM */);
 }
 
+// ptys (openpty, forkpty) for a guest whose /dev/pts is private (dev_fs) and that holds
+// no fd to an outside terminal. base() leaves these out: TIOCSCTTY takes a terminal. a
+// guest can only take a free one: taking another session's needs CAP_SYS_ADMIN in the
+// initial user namespace. the requests are the same on x86_64, i386 and aarch64.
+inline SyscallPolicy& add_private_ptys(SyscallPolicy& p, SysNr ioctl_nr) {
+    static constexpr std::uint32_t kPty[] = {
+        0x80045430,  // TIOCGPTN: the pty's number
+        0x40045431,  // TIOCSPTLCK: unlock its other end
+        0x5441,      // TIOCGPTPEER: open its other end
+        0x540E,      // TIOCSCTTY: make it the caller's controlling terminal
+    };
+    return p.extend_arg32_allow(ioctl_nr, 1 /* request */, kPty);
+}
+
 #if defined(MUD_PROFILES_X86_64)
 
 // the bare minimum for a dynamically linked program to start, run, and exit.

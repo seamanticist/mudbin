@@ -634,5 +634,32 @@ int main() {
         }
     }
 
+    // ptys are opt-in: base() refuses all four requests, add_private_ptys() allows
+    // exactly those, and keystroke injection stays refused either way.
+    {
+        const auto check = [](SyscallPolicy p, SysNr nr, std::uint32_t arch) {
+            const auto before = compile(p, arch);
+            const auto after = compile(profiles::add_private_ptys(p, nr), arch);
+            CHECK(before.has_value() && after.has_value());
+            if (!before || !after) return;
+            for (std::uint32_t v : {0x80045430u, 0x40045431u, 0x5441u, 0x540Eu}) {
+                std::uint64_t a[6] = {1, v, 0, 0, 0, 0};
+                CHECK_EQ(evaluate_with_args(*before, nr, arch, a), kRetErrno | 1);
+                CHECK_EQ(evaluate_with_args(*after, nr, arch, a), kRetAllow);
+            }
+            for (std::uint32_t v : {0x5412u /* TIOCSTI */, 0x541Cu /* TIOCLINUX */, 0x541Du /* TIOCCONS */}) {
+                std::uint64_t a[6] = {1, v, 0, 0, 0, 0};
+                CHECK_EQ(evaluate_with_args(*after, nr, arch, a), kRetErrno | 1);
+            }
+            std::uint64_t tcgets[6] = {1, 0x5401, 0, 0, 0, 0};
+            CHECK_EQ(evaluate_with_args(*after, nr, arch, tcgets), kRetAllow);
+        };
+        check(profiles::base(), 16, kAuditArchX86_64);
+        check(profiles_i386::base(), 54, kAuditArchI386);
+        // no filter: nothing to extend, and nothing gets restricted.
+        auto off = SyscallPolicy::everything();
+        CHECK(profiles::add_private_ptys(off, 16).arg_allow_sets().empty());
+    }
+
     return finish("bpf_emit_test");
 }

@@ -246,6 +246,19 @@ class SyscallPolicy {
         return *this;
     }
 
+    // widen an existing allow-list, for a caller that adds to a profile by name. an
+    // argument with no list is already unrestricted, so it stays as it is.
+    SyscallPolicy& extend_arg32_allow(SysNr nr, std::uint8_t arg_index,
+                                      std::span<const std::uint32_t> values) {
+        for (auto& s : allow_sets_) {
+            if (s.nr != nr || s.arg_index != arg_index) continue;
+            s.values.insert(s.values.end(), values.begin(), values.end());
+            std::sort(s.values.begin(), s.values.end());
+            s.values.erase(std::unique(s.values.begin(), s.values.end()), s.values.end());
+        }
+        return *this;
+    }
+
     const std::vector<ArgAllowSet>& arg_allow_sets() const { return allow_sets_; }
 
     // deny when the MASKED field of an argument equals a value. this is the one

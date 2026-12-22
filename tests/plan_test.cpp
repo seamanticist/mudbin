@@ -797,9 +797,13 @@ int main() {
                 .workdir(w).syscall_profile(profiles::compiler());
         };
         // .env is masked by the tree; new.pem appeared later and only Landlock can cover it.
-        auto c = compile(tree().enter_tree().deny(w + "/new.pem").seal(), harness);
+        // a caller may also declare a mask for new.pem; the denial must still be enforced.
+        for (const bool also_masked : {false, true}) {
+        auto draft = tree();
+        if (also_masked) draft = std::move(draft).mask(w + "/new.pem");
+        auto c = compile(std::move(draft).enter_tree().deny(w + "/new.pem").seal(), harness);
         CHECK(c.has_value());
-        if (c) {
+        if (!c) continue;
             int enters = 0, mounts = 0;
             std::uint64_t unshared = 0;
             std::set<std::string> nofollow;
@@ -815,6 +819,12 @@ int main() {
                     LandlockRuleOp op{};
                     Plan::decode(payload, op);
                     if (const char* p = c->plan.cstr(op.path)) nofollow.insert(p);
+                }
+                // no rule on the workspace itself may still let its entries be read.
+                if (code == OpCode::landlock_rule) {
+                    LandlockRuleOp op{};
+                    Plan::decode(payload, op);
+                    if (const char* p = c->plan.cstr(op.path); p && w == p) CHECK((op.allowed & (1ull << 2)) == 0);
                 }
                 return true;
             });
