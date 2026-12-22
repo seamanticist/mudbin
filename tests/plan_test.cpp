@@ -924,6 +924,29 @@ int main() {
         const auto grants = scratch.data().mounts.tree_grants();
         CHECK(grants.size() == 4);
         CHECK(std::ranges::count_if(grants, [](const auto& g) { return !g.source.empty(); }) == 2);
+
+        // a pty needs device ioctls on the tree's private devpts; a host /dev never gets them.
+        const auto with_dev = [] { return Policy<Draft>{}.ro_bind("/usr", "/usr").dev_fs("/dev")
+                                              .syscall_profile(profiles::compiler()); };
+        auto pts_rule = [](const Compiled& cc) {
+            std::uint64_t out = 0;
+            cc.plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                LandlockRuleOp op{};
+                if (code == OpCode::landlock_rule && Plan::decode(payload, op))
+                    if (const char* p = cc.plan.cstr(op.path); p && std::string_view{p} == "/dev/pts") out = op.allowed;
+                return true;
+            });
+            return out;
+        };
+        constexpr std::uint64_t kIoctlDev = 1ull << 15;
+        const auto entered = compile(with_dev().enter_tree().seal(), mountless);
+        const auto plain = compile(with_dev().seal(), mountless);
+        CHECK((entered && (pts_rule(*entered) & kIoctlDev) != 0));
+        CHECK((plain && pts_rule(*plain) == 0));
+        const auto dev_grants = with_dev().seal().data().mounts.tree_grants();
+        CHECK(std::ranges::any_of(dev_grants, [](const auto& g) {
+            return g.path == "/dev/pts" && g.rights.any(FileRights{FileRights::kIoctlDev});
+        }));
     }
 
     // -- profiles are sane -------------------------------------------------

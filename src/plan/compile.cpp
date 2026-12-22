@@ -1178,6 +1178,9 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 // listing only: a read-file right here would reach a secret
                 // the tree does not mask (one that appeared after it was built).
                 implied.grant("/", FileRights{FileRights::kReadDir});
+                for (const auto& m : d.mounts.mounts())
+                    if (m.kind == MountKind::devtmpfs)
+                        implied.grant(path::normalize(m.dest) + "/pts", MountPlan::devpts_rights());
             }
             // three cases, and the middle one is the interesting one.
             //

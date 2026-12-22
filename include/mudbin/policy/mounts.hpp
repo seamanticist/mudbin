@@ -618,6 +618,12 @@ class MountPlan {
         return fs;
     }
 
+    // a minimal /dev's private devpts, in a tree only: a pty needs TIOCGPTN and
+    // TIOCSPTLCK on ptmx. never on a host /dev, whose pts are the user's terminals.
+    static constexpr FileRights devpts_rights() {
+        return FileRights{FileRights::write().bits() | FileRights::kIoctlDev};
+    }
+
     // the Landlock rules a layer needs inside a detached copy of this tree. a walk up
     // from a file in the copy passes its mounts, never the inodes above their sources,
     // so each rule names a path in the tree: the root (listing only), each bind (its
@@ -640,9 +646,12 @@ class MountPlan {
                 case MountKind::bind_dev:
                     if (m.source.starts_with('/')) out.push_back({dest, implied.effective(dest), m.source});
                     break;
+                case MountKind::devtmpfs:
+                    out.push_back({dest, implied.effective(dest), {}});
+                    out.push_back({dest + "/pts", devpts_rights(), {}});
+                    break;
                 case MountKind::tmpfs:
                 case MountKind::proc:
-                case MountKind::devtmpfs:
                 case MountKind::mqueue:
                 case MountKind::overlay:
                 case MountKind::tmp_overlay:
