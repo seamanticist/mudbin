@@ -14,6 +14,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace mud;
@@ -796,6 +798,37 @@ int main() {
             return Policy<Draft>{}.ro_bind("/usr", "/usr").bind(w, w).mask(w + "/.env")
                 .workdir(w).syscall_profile(profiles::compiler());
         };
+        // a secret in a folder nobody can list now: that folder loses read, nothing else does,
+        // and the plan still compiles. a guest that unlocks the folder reads nothing in it.
+        {
+            const std::string locked = w + "/locked";
+            CHECK(::mkdir(locked.c_str(), 0700) == 0);
+            if (FILE* fp = std::fopen((locked + "/x.pem").c_str(), "w")) std::fclose(fp);
+            CHECK(::chmod(locked.c_str(), 0) == 0);
+            auto c = compile(tree().enter_tree().deny(locked + "/x.pem").seal(), harness);
+            CHECK(c.has_value());
+            std::map<std::string, std::uint64_t> rules;
+            if (c)
+                c->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                    LandlockRuleOp op{};
+                    if ((code == OpCode::landlock_rule || code == OpCode::landlock_rule_nofollow) && Plan::decode(payload, op))
+                        if (const char* p = c->plan.cstr(op.path)) rules[p] |= op.allowed;
+                    return true;
+                });
+            constexpr std::uint64_t kRead = 1ull << 2;
+            CHECK((rules.contains(locked) && (rules[locked] & kRead) == 0));
+            CHECK((rules[w] & kRead) == 0);
+            CHECK((rules[w + "/a.txt"] & kRead) != 0);
+            CHECK(::chmod(locked.c_str(), 0700) == 0);
+
+            // a big folder is no reason to refuse every command.
+            const std::string big = w + "/big";
+            CHECK(::mkdir(big.c_str(), 0700) == 0);
+            for (int i = 0; i < 5000; ++i)
+                if (const int fd = ::open((big + "/" + std::to_string(i)).c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600); fd >= 0) ::close(fd);
+            CHECK(compile(tree().enter_tree().deny(big + "/late.pem").seal(), harness).has_value());
+        }
+
         // .env is masked by the tree; new.pem appeared later and only Landlock can cover it.
         // a caller may also declare a mask for new.pem; the denial must still be enforced.
         for (const bool also_masked : {false, true}) {

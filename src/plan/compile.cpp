@@ -20,10 +20,12 @@ namespace {
 // be listed or holds more than `cap` entries. used by mask expansion, which
 // runs in compile() -- before the fork, where allocating and calling libc is
 // fine -- and refuses rather than guesses when this says nullopt.
+// nullopt: more than `cap`. a directory that cannot be opened gives no entries, so
+// its caller grants none, which is the safe side: whoever unlocks it later reads nothing.
 std::optional<std::vector<std::string>> list_dir_entries(const std::string& dir,
                                                          std::size_t cap) {
     DIR* dp = ::opendir(dir.c_str());
-    if (!dp) return std::nullopt;
+    if (!dp) return std::vector<std::string>{};
     std::vector<std::string> out;
     while (const dirent* e = ::readdir(dp)) {
         const std::string_view n{e->d_name};
@@ -1245,12 +1247,16 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // it would grant ~/.ssh itself, which is how a mask expansion could
         // widen authority rather than narrow it.
         //
-        // when a directory cannot be listed, or a level has more entries than
-        // the plan can sensibly carry, compile REFUSES with a named reason.
+        // when a level has more entries than the plan can sensibly carry,
+        // compile REFUSES with a named reason.
         // dropping the mask and still reporting fs_read strong is the one
         // outcome that is never acceptable -- it is what this code replaced.
-        std::vector<std::pair<std::string, std::uint64_t>> expanded;   // path, rights
-        std::vector<std::string> expanded_nofollow;
+        struct Expanded {
+            std::string path;
+            std::uint64_t rights;
+            OpCode rule;   // landlock_rule, or _nofollow for a directory's entry
+        };
+        std::vector<Expanded> expanded;
         // every directory on a mask's chain. its plain rule must go even when
         // the expansion emits nothing for it -- a chain dir whose only rights
         // were read-file/execute would otherwise keep a rule that reaches the
@@ -1393,7 +1399,9 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             // when ws directly holds a mask; the next command reads it fine,
             // because every spawn recompiles. fidelity is `approximate` and
             // the report's mechanism says "per-entry masks".
-            constexpr std::size_t kMaxEntriesPerLevel = 4096;
+            // one rule per entry, a few microseconds each: a bound on the cost of a
+            // spawn, far above any folder people work in.
+            constexpr std::size_t kMaxEntriesPerLevel = 65536;
             for (const auto& [dir, on_chain] : chain) {
                 auto entries = list_dir_entries(dir, kMaxEntriesPerLevel);
                 if (!entries) {
@@ -1408,15 +1416,14 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 // chain dir keeps everything that is safe, so ordinary work in
                 // it goes on.
                 const std::uint64_t own = rights_at(dir) & ~chain_strip[dir];
-                if (own) expanded.emplace_back(dir, own);
+                if (own) expanded.push_back({dir, own, OpCode::landlock_rule});
                 for (const auto& name : *entries) {
                     const std::string child = dir == "/" ? "/" + name : dir + "/" + name;
                     if (on_chain.contains(child)) continue;
                     if (is_deny(child)) continue;   // a mask: no rule at all
                     const std::uint64_t child_rights = rights_at(child);
                     if (child_rights == 0) continue;
-                    expanded.emplace_back(child, child_rights);
-                    expanded_nofollow.push_back(child);
+                    expanded.push_back({child, child_rights, OpCode::landlock_rule_nofollow});
                 }
             }
             if (!chain.empty() && !mask_unexpressible) {
@@ -1427,18 +1434,18 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         if (mask_unexpressible) {
             // Error carries a static string, so the directory goes to stderr
             // for whoever is debugging; the mechanism names the failure.
-            std::fprintf(stderr, "mudbin: cannot list %s to express a mask under it\n",
+            std::fprintf(stderr, "mudbin: %s has too many entries to express a mask under it\n",
                          mask_dir.c_str());
             return std::unexpected(Error{Errc::unsupported,
-                "a mask under a landlock grant needs its directory listed, "
-                "and it cannot be (unreadable, or too many entries)"});
+                "a mask under a landlock grant needs a rule per entry of its "
+                "directory, and it has too many (over 65536)"});
         }
 
         // the grants whose own rule the expansion replaced. a split directory
         // must NOT keep its plain rule, or that rule's read-file reaches the
         // masked child again.
         std::set<std::string> replaced_paths = chain_dirs;
-        for (const auto& [p, _] : expanded) replaced_paths.insert(p);
+        for (const auto& e : expanded) replaced_paths.insert(e.path);
         auto replaced = [&](const std::string& p) { return replaced_paths.contains(p); };
 
         for (const auto& g : effective.grants()) {
@@ -1468,13 +1475,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             if (allowed == 0) continue;
             b.op(OpCode::landlock_rule, LandlockRuleOp{b.intern(g.path), allowed});
         }
-        for (const auto& [p, rights] : expanded) {
-            const bool nofollow = std::find(expanded_nofollow.begin(),
-                                            expanded_nofollow.end(), p)
-                                  != expanded_nofollow.end();
-            b.op(nofollow ? OpCode::landlock_rule_nofollow : OpCode::landlock_rule,
-                 LandlockRuleOp{b.intern(p), rights});
-        }
+        for (const auto& e : expanded) b.op(e.rule, LandlockRuleOp{b.intern(e.path), e.rights});
         // a command tree: no rule above reaches a file in it, so this layer's
         // rules are anchored in the tree. a bind never gets more than this layer
         // allows at its source.
