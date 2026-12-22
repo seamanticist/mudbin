@@ -365,6 +365,36 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         return std::unexpected(Error{Errc::unsupported, "enter_tree needs user namespaces", 0});
     const bool building_tree = !d.mounts.empty() && host.mount_namespaces && !entering_tree;
     const bool tree_view = building_tree || entering_tree;
+    if (!d.command_trees.empty()) {
+        if (!building_tree)
+            return std::unexpected(Error{Errc::unsupported, "command_tree needs a mount tree here", 0});
+        if (d.command_trees.size() > kMaxCommandTrees)
+            return std::unexpected(Error{Errc::unsupported, "command_tree: too many trees", 0});
+        for (const auto& t : d.command_trees) {
+            if (t.child_fd < 3) return std::unexpected(Error{Errc::invalid_policy, "command_tree: fd below 3", 0});
+            // entered later by processes that cannot mount: only what a copy carries.
+            for (const auto& m : t.mounts.mounts())
+                switch (m.kind) {
+                    case MountKind::overlay:
+                    case MountKind::tmp_overlay:
+                    case MountKind::ro_overlay:
+                    case MountKind::file:
+                    case MountKind::bind_data:
+                    case MountKind::bind_data_ro:
+                        return std::unexpected(Error{Errc::unsupported, "command_tree: mount kind", 0});
+                    case MountKind::bind:
+                    case MountKind::bind_ro:
+                    case MountKind::bind_dev:
+                    case MountKind::tmpfs:
+                    case MountKind::proc:
+                    case MountKind::devtmpfs:
+                    case MountKind::mqueue:
+                    case MountKind::symlink:
+                    case MountKind::dir:
+                    case MountKind::mask: break;
+                }
+        }
+    }
 
     if (!d.mounts.empty() && !host.mount_namespaces && !entering_tree) {
         std::vector<FidelityNote> notes;
@@ -428,6 +458,9 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         std::size_t mask_count = 0;
         for (const auto& m : d.mounts.mounts())
             if (m.kind == MountKind::mask) ++mask_count;
+        for (const auto& t : d.command_trees)
+            for (const auto& m : t.mounts.mounts())
+                if (m.kind == MountKind::mask) ++mask_count;
         if (mask_count) {
             b.op(OpCode::mkdir_p, MkdirOp{b.intern(kMaskStage), 0755, 0});
             b.op(OpCode::mount, MountOp{b.intern("tmpfs"), b.intern(kMaskStage), b.intern("tmpfs"),
@@ -448,414 +481,435 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // 3. every requested mount, rebased under the NEW ROOT. the source
         //    is interned too, because apply() needs to stat it to decide
         //    whether the mount point should be a file or a directory.
-        for (const auto& m : d.mounts.mounts()) {
-            std::string dst = std::string(kNewRoot) + path::normalize(m.dest);
-            switch (m.kind) {
-                case MountKind::bind:
-                case MountKind::bind_ro:
-                case MountKind::bind_dev: {
-                    std::uint64_t flags = kMsBind | kMsRec;
-                    if (m.kind != MountKind::bind_dev) flags |= kMsNodev;
-                    if (m.kind == MountKind::bind_ro) flags |= kMsRdonly;
-                    // nosuid always: a suid binary inside the sandbox is a
-                    // privilege path we never want, and no_new_privs alone does
-                    // not cover a nested userns.
-                    flags |= kMsNosuid;
-                    if (m.optional) flags |= kMudMountOptional;
-                    // the mount point must exist AND be the same kind of thing
-                    // as the source: binding a file onto a directory fails with
-                    // ENOTDIR. we cannot stat at compile time (the plan may be
-                    // applied on another machine), so emit both and let the
-                    // apply step pick -- mkdir_p fails harmlessly if a file is
-                    // already there, and touch fails harmlessly if a directory
-                    // is. `bind_target` does exactly that.
-                    //
-                    // a bind_fd binds the PATH we resolved the descriptor to,
-                    // not the descriptor. that is a real TOCTOU window and it is
-                    // worth recording why it stays open, because two plausible
-                    // ways of closing it do not work:
-                    //
-                    //   mount("/proc/self/fd/N", MS_BIND) is NOT refused by the
-                    //   kernel -- mounts.hpp used to claim it was, and that is
-                    //   wrong; it succeeds, and it follows the object rather than
-                    //   the name. but only for a descriptor opened in the SAME
-                    //   mount namespace. measured: the identical bind returns
-                    //   EINVAL for an fd opened before unshare(CLONE_NEWNS) and
-                    //   succeeds for one opened after. a caller's fd is always
-                    //   the former, by definition, so this does not help.
-                    //
-                    //   open_tree(fd, OPEN_TREE_CLONE|AT_EMPTY_PATH) plus
-                    //   move_mount() does bind a descriptor with no path at all,
-                    //   and it works -- but it has the same namespace
-                    //   restriction, and it would have to run in the PARENT
-                    //   before the fork, which is a different shape of change
-                    //   than this line.
-                    //
-                    // so the window is narrowed rather than closed: resolution
-                    // happens in the parent, pre-fork, capturing the caller's own
-                    // view. bubblewrap has the same window and documents it. a
-                    // caller who needs it shut should bind a path they control
-                    // rather than an fd into somebody else's directory.
-                    b.op(OpCode::bind_target,
-                         BindTargetOp{b.intern(m.source), b.intern(dst)});
-                    b.op(OpCode::mount, MountOp{b.intern(m.source), b.intern(dst),
-                                                b.intern("none"), Ref{}, flags});
-                    // a bind mount DOES NOT APPLY ITS FLAGS -- the kernel
-                    // ignores MS_RDONLY and friends on the initial bind -- and a
-                    // plain remount only affects the top mount. so every bind
-                    // gets a recursive remount that walks mountinfo and ORs the
-                    // flags onto each submount's existing ones.
-                    //
-                    // without this, `--ro-bind /home /home` on a machine where
-                    // /home/x is its own mount leaves /home/x writable. that is
-                    // a silent hole, and it is why this op exists rather than
-                    // the single remount that was here before.
-                    std::uint64_t add = kMsNosuid;
-                    if (m.kind != MountKind::bind_dev) add |= kMsNodev;
-                    if (m.kind == MountKind::bind_ro) add |= kMsRdonly;
-                    b.op(OpCode::remount_recursive,
-                         RemountRecursiveOp{b.intern(dst),
-                                            add | (m.optional ? kMudMountOptional : 0)});
-                    break;
-                }
-                case MountKind::tmpfs: {
-                    b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
-                    // mode=0755, matching bubblewrap. tmpfs defaults to 1777,
-                    // and the sticky bit there is not a small difference: it
-                    // makes the kernel refuse O_CREAT on any file the guest does
-                    // not own, which breaks a shell redirect over a bind-mounted
-                    // file. see the devtmpfs case for the full story.
-                    //
-                    // the size, when the caller gave one, goes in the same option
-                    // string. it was previously accepted and DROPPED, which made
-                    // `.tmpfs("/tmp", 64_MB)` a silent lie -- the guest got an
-                    // unbounded tmpfs, so a filled /tmp was host memory pressure
-                    // rather than a contained ENOSPC. a resource limit that is
-                    // quietly ignored is worse than one that is refused.
-                    //
-                    // the mode is the caller's when they gave one (bwrap's
-                    // `--perms MODE --tmpfs DST`), 0755 otherwise. always four
-                    // octal digits, so "mode=NNNN" has a fixed length.
-                    const std::uint32_t mode = (m.perms ? m.perms : 0755u) & 07777u;
-                    char opts[64] = "mode=0000";
-                    opts[5] = static_cast<char>('0' + ((mode >> 9) & 7));
-                    opts[6] = static_cast<char>('0' + ((mode >> 6) & 7));
-                    opts[7] = static_cast<char>('0' + ((mode >> 3) & 7));
-                    opts[8] = static_cast<char>('0' + (mode & 7));
-                    if (m.size != 0) {
-                        std::size_t n = 9;  // strlen("mode=NNNN")
-                        const char* tail = ",size=";
-                        for (std::size_t i = 0; tail[i]; ++i) opts[n++] = tail[i];
-                        // decimal bytes, written by hand: this runs before the
-                        // fork in a path that avoids snprintf for consistency
-                        // with the rest of the compiler.
-                        char digits[24];
-                        std::size_t nd = 0;
-                        std::uint64_t v = m.size;
-                        while (v) {
-                            digits[nd++] = static_cast<char>('0' + (v % 10));
-                            v /= 10;
+        // emits one tree's mounts under `root`; `src_root` prefixes the host
+        // sources of binds (a command tree built inside the session's new root).
+        const auto emit_mounts = [&](const std::vector<Mount>& mounts, const std::string& root,
+                                     const std::string& src_root) {
+            for (const auto& m : mounts) {
+                std::string dst = root + path::normalize(m.dest);
+                const std::string source =
+                    !src_root.empty() && m.source.starts_with('/') ? src_root + m.source : m.source;
+                switch (m.kind) {
+                    case MountKind::bind:
+                    case MountKind::bind_ro:
+                    case MountKind::bind_dev: {
+                        std::uint64_t flags = kMsBind | kMsRec;
+                        if (m.kind != MountKind::bind_dev) flags |= kMsNodev;
+                        if (m.kind == MountKind::bind_ro) flags |= kMsRdonly;
+                        // nosuid always: a suid binary inside the sandbox is a
+                        // privilege path we never want, and no_new_privs alone does
+                        // not cover a nested userns.
+                        flags |= kMsNosuid;
+                        if (m.optional) flags |= kMudMountOptional;
+                        // the mount point must exist AND be the same kind of thing
+                        // as the source: binding a file onto a directory fails with
+                        // ENOTDIR. we cannot stat at compile time (the plan may be
+                        // applied on another machine), so emit both and let the
+                        // apply step pick -- mkdir_p fails harmlessly if a file is
+                        // already there, and touch fails harmlessly if a directory
+                        // is. `bind_target` does exactly that.
+                        //
+                        // a bind_fd binds the PATH we resolved the descriptor to,
+                        // not the descriptor. that is a real TOCTOU window and it is
+                        // worth recording why it stays open, because two plausible
+                        // ways of closing it do not work:
+                        //
+                        //   mount("/proc/self/fd/N", MS_BIND) is NOT refused by the
+                        //   kernel -- mounts.hpp used to claim it was, and that is
+                        //   wrong; it succeeds, and it follows the object rather than
+                        //   the name. but only for a descriptor opened in the SAME
+                        //   mount namespace. measured: the identical bind returns
+                        //   EINVAL for an fd opened before unshare(CLONE_NEWNS) and
+                        //   succeeds for one opened after. a caller's fd is always
+                        //   the former, by definition, so this does not help.
+                        //
+                        //   open_tree(fd, OPEN_TREE_CLONE|AT_EMPTY_PATH) plus
+                        //   move_mount() does bind a descriptor with no path at all,
+                        //   and it works -- but it has the same namespace
+                        //   restriction, and it would have to run in the PARENT
+                        //   before the fork, which is a different shape of change
+                        //   than this line.
+                        //
+                        // so the window is narrowed rather than closed: resolution
+                        // happens in the parent, pre-fork, capturing the caller's own
+                        // view. bubblewrap has the same window and documents it. a
+                        // caller who needs it shut should bind a path they control
+                        // rather than an fd into somebody else's directory.
+                        b.op(OpCode::bind_target,
+                             BindTargetOp{b.intern(source), b.intern(dst)});
+                        b.op(OpCode::mount, MountOp{b.intern(source), b.intern(dst),
+                                                    b.intern("none"), Ref{}, flags});
+                        // a bind mount DOES NOT APPLY ITS FLAGS -- the kernel
+                        // ignores MS_RDONLY and friends on the initial bind -- and a
+                        // plain remount only affects the top mount. so every bind
+                        // gets a recursive remount that walks mountinfo and ORs the
+                        // flags onto each submount's existing ones.
+                        //
+                        // without this, `--ro-bind /home /home` on a machine where
+                        // /home/x is its own mount leaves /home/x writable. that is
+                        // a silent hole, and it is why this op exists rather than
+                        // the single remount that was here before.
+                        std::uint64_t add = kMsNosuid;
+                        if (m.kind != MountKind::bind_dev) add |= kMsNodev;
+                        if (m.kind == MountKind::bind_ro) add |= kMsRdonly;
+                        b.op(OpCode::remount_recursive,
+                             RemountRecursiveOp{b.intern(dst),
+                                                add | (m.optional ? kMudMountOptional : 0)});
+                        break;
+                    }
+                    case MountKind::tmpfs: {
+                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
+                        // mode=0755, matching bubblewrap. tmpfs defaults to 1777,
+                        // and the sticky bit there is not a small difference: it
+                        // makes the kernel refuse O_CREAT on any file the guest does
+                        // not own, which breaks a shell redirect over a bind-mounted
+                        // file. see the devtmpfs case for the full story.
+                        //
+                        // the size, when the caller gave one, goes in the same option
+                        // string. it was previously accepted and DROPPED, which made
+                        // `.tmpfs("/tmp", 64_MB)` a silent lie -- the guest got an
+                        // unbounded tmpfs, so a filled /tmp was host memory pressure
+                        // rather than a contained ENOSPC. a resource limit that is
+                        // quietly ignored is worse than one that is refused.
+                        //
+                        // the mode is the caller's when they gave one (bwrap's
+                        // `--perms MODE --tmpfs DST`), 0755 otherwise. always four
+                        // octal digits, so "mode=NNNN" has a fixed length.
+                        const std::uint32_t mode = (m.perms ? m.perms : 0755u) & 07777u;
+                        char opts[64] = "mode=0000";
+                        opts[5] = static_cast<char>('0' + ((mode >> 9) & 7));
+                        opts[6] = static_cast<char>('0' + ((mode >> 6) & 7));
+                        opts[7] = static_cast<char>('0' + ((mode >> 3) & 7));
+                        opts[8] = static_cast<char>('0' + (mode & 7));
+                        if (m.size != 0) {
+                            std::size_t n = 9;  // strlen("mode=NNNN")
+                            const char* tail = ",size=";
+                            for (std::size_t i = 0; tail[i]; ++i) opts[n++] = tail[i];
+                            // decimal bytes, written by hand: this runs before the
+                            // fork in a path that avoids snprintf for consistency
+                            // with the rest of the compiler.
+                            char digits[24];
+                            std::size_t nd = 0;
+                            std::uint64_t v = m.size;
+                            while (v) {
+                                digits[nd++] = static_cast<char>('0' + (v % 10));
+                                v /= 10;
+                            }
+                            while (nd) opts[n++] = digits[--nd];
+                            opts[n] = '\0';
                         }
-                        while (nd) opts[n++] = digits[--nd];
-                        opts[n] = '\0';
+                        b.op(OpCode::mount, MountOp{b.intern("tmpfs"), b.intern(dst),
+                                                    b.intern("tmpfs"), b.intern(opts),
+                                                    kMsNosuid | kMsNodev});
+                        break;
                     }
-                    b.op(OpCode::mount, MountOp{b.intern("tmpfs"), b.intern(dst),
-                                                b.intern("tmpfs"), b.intern(opts),
-                                                kMsNosuid | kMsNodev});
-                    break;
-                }
-                case MountKind::proc: {
-                    // a fresh procfs shows only our own pid namespace, so the
-                    // guest cannot see or signal host processes through /proc.
-                    //
-                    // NOTE: this requires being a MEMBER of the pid namespace,
-                    // not merely its creator. unshare(CLONE_NEWPID) puts our
-                    // CHILDREN in the new namespace and leaves us outside it,
-                    // so mounting procfs here fails with EPERM. spawn() does a
-                    // second fork after apply() for exactly this reason.
-                    b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
-                    const Ref proc_opts = m.proc_view == ProcView::ptraceable
-                                              ? b.intern("hidepid=ptraceable")
-                                              : Ref{};
-                    b.op(OpCode::mount, MountOp{b.intern("proc"), b.intern(dst),
-                                                b.intern("proc"), proc_opts,
-                                                kMsNosuid | kMsNodev | kMsNoexec});
+                    case MountKind::proc: {
+                        // a fresh procfs shows only our own pid namespace, so the
+                        // guest cannot see or signal host processes through /proc.
+                        //
+                        // NOTE: this requires being a MEMBER of the pid namespace,
+                        // not merely its creator. unshare(CLONE_NEWPID) puts our
+                        // CHILDREN in the new namespace and leaves us outside it,
+                        // so mounting procfs here fails with EPERM. spawn() does a
+                        // second fork after apply() for exactly this reason.
+                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
+                        const Ref proc_opts = m.proc_view == ProcView::ptraceable
+                                                  ? b.intern("hidepid=ptraceable")
+                                                  : Ref{};
+                        b.op(OpCode::mount, MountOp{b.intern("proc"), b.intern(dst),
+                                                    b.intern("proc"), proc_opts,
+                                                    kMsNosuid | kMsNodev | kMsNoexec});
 
-                    // MASK THE LEAKY ENTRIES.
-                    //
-                    // a fresh procfs is namespaced for PIDs but NOT for the
-                    // kernel-global files, and several of those are a gift to an
-                    // attacker. /proc/kallsyms hands over every kernel symbol
-                    // address, which defeats KASLR and turns an unexploitable
-                    // bug into an exploitable one. bubblewrap leaves these
-                    // readable and expects the caller to think of it; the escape
-                    // corpus caught mudbin doing the same, which is how this
-                    // list exists.
-                    //
-                    // masking is a bind of /dev/null over the file: reads get
-                    // EOF rather than EACCES, which keeps programs that
-                    // opportunistically peek at them working.
-                    //
-                    // but /dev/null ACCEPTS WRITES, so a bind of it over
-                    // sysrq-trigger still lets a guest reboot the host. the
-                    // corpus caught exactly that. so the write-dangerous ones get
-                    // a read-only remount on top, and the read-only ones do not
-                    // need it.
-                    for (const char* leak : {"kallsyms", "modules", "config.gz",
-                                             "slabinfo", "vmallocinfo",
-                                             "sched_debug", "timer_list",
-                                             "kcore", "kmsg"}) {
-                        std::string target = dst + "/" + leak;
+                        // MASK THE LEAKY ENTRIES.
+                        //
+                        // a fresh procfs is namespaced for PIDs but NOT for the
+                        // kernel-global files, and several of those are a gift to an
+                        // attacker. /proc/kallsyms hands over every kernel symbol
+                        // address, which defeats KASLR and turns an unexploitable
+                        // bug into an exploitable one. bubblewrap leaves these
+                        // readable and expects the caller to think of it; the escape
+                        // corpus caught mudbin doing the same, which is how this
+                        // list exists.
+                        //
+                        // masking is a bind of /dev/null over the file: reads get
+                        // EOF rather than EACCES, which keeps programs that
+                        // opportunistically peek at them working.
+                        //
+                        // but /dev/null ACCEPTS WRITES, so a bind of it over
+                        // sysrq-trigger still lets a guest reboot the host. the
+                        // corpus caught exactly that. so the write-dangerous ones get
+                        // a read-only remount on top, and the read-only ones do not
+                        // need it.
+                        for (const char* leak : {"kallsyms", "modules", "config.gz",
+                                                 "slabinfo", "vmallocinfo",
+                                                 "sched_debug", "timer_list",
+                                                 "kcore", "kmsg"}) {
+                            std::string target = dst + "/" + leak;
+                            b.op(OpCode::mount,
+                                 MountOp{b.intern("/dev/null"), b.intern(target), b.intern("none"),
+                                         Ref{}, kMsBind | kMsNosuid | kMudMountOptional});
+                        }
+                        // the write-dangerous ones need a READ-ONLY mask, and
+                        // /dev/null cannot provide one: a bind of /dev/null accepts
+                        // writes, and remounting THAT read-only returns EPERM (the
+                        // kernel refuses to remount a device bind). so we bind an
+                        // empty mode-0444 file from our own staging tmpfs instead,
+                        // which remounts read-only happily.
+                        //
+                        // without this a guest can write /proc/sysrq-trigger and
+                        // reboot the host. the escape corpus caught it, and then
+                        // caught the /dev/null version of the fix not working.
+                        for (const char* danger : {"sysrq-trigger", "sys/kernel/core_pattern",
+                                                   "sys/kernel/modprobe",
+                                                   "sys/kernel/uevent_helper"}) {
+                            std::string target = dst + "/" + danger;
+                            b.op(OpCode::mount,
+                                 MountOp{b.intern(kRoMaskFile), b.intern(target), b.intern("none"),
+                                         Ref{}, kMsBind | kMsNosuid | kMudMountOptional});
+                            b.op(OpCode::mount,
+                                 MountOp{b.intern("none"), b.intern(target), b.intern("none"),
+                                         Ref{}, kMsBind | kMsRemount | kMsRdonly | kMsNosuid |
+                                                    kMudMountOptional});
+                        }
+                        // /proc/sys read-only, the way docker does it. not empty:
+                        // V8 aborts at startup without /proc/sys/vm. the recursive
+                        // bind keeps the masks above.
+                        const std::string sys = dst + "/sys";
                         b.op(OpCode::mount,
-                             MountOp{b.intern("/dev/null"), b.intern(target), b.intern("none"),
-                                     Ref{}, kMsBind | kMsNosuid | kMudMountOptional});
-                    }
-                    // the write-dangerous ones need a READ-ONLY mask, and
-                    // /dev/null cannot provide one: a bind of /dev/null accepts
-                    // writes, and remounting THAT read-only returns EPERM (the
-                    // kernel refuses to remount a device bind). so we bind an
-                    // empty mode-0444 file from our own staging tmpfs instead,
-                    // which remounts read-only happily.
-                    //
-                    // without this a guest can write /proc/sysrq-trigger and
-                    // reboot the host. the escape corpus caught it, and then
-                    // caught the /dev/null version of the fix not working.
-                    for (const char* danger : {"sysrq-trigger", "sys/kernel/core_pattern",
-                                               "sys/kernel/modprobe",
-                                               "sys/kernel/uevent_helper"}) {
-                        std::string target = dst + "/" + danger;
+                             MountOp{b.intern(sys), b.intern(sys), b.intern("none"), Ref{},
+                                     kMsBind | kMsRec | kMsNosuid | kMudMountOptional});
                         b.op(OpCode::mount,
-                             MountOp{b.intern(kRoMaskFile), b.intern(target), b.intern("none"),
-                                     Ref{}, kMsBind | kMsNosuid | kMudMountOptional});
-                        b.op(OpCode::mount,
-                             MountOp{b.intern("none"), b.intern(target), b.intern("none"),
-                                     Ref{}, kMsBind | kMsRemount | kMsRdonly | kMsNosuid |
-                                                kMudMountOptional});
-                    }
-                    // /proc/sys read-only, the way docker does it. not empty:
-                    // V8 aborts at startup without /proc/sys/vm. the recursive
-                    // bind keeps the masks above.
-                    const std::string sys = dst + "/sys";
-                    b.op(OpCode::mount,
-                         MountOp{b.intern(sys), b.intern(sys), b.intern("none"), Ref{},
-                                 kMsBind | kMsRec | kMsNosuid | kMudMountOptional});
-                    b.op(OpCode::mount,
-                         MountOp{b.intern("none"), b.intern(sys), b.intern("none"), Ref{},
-                                 kMsBind | kMsRemount | kMsRdonly | kMsNosuid | kMsNodev |
-                                     kMsNoexec | kMudMountOptional});
+                             MountOp{b.intern("none"), b.intern(sys), b.intern("none"), Ref{},
+                                     kMsBind | kMsRemount | kMsRdonly | kMsNosuid | kMsNodev |
+                                         kMsNoexec | kMudMountOptional});
 
-                    report.record(CapId::device_isolation, Enforcement::partial,
-                                  "procfs leak masking");
-                    break;
-                }
-                case MountKind::devtmpfs: {
-                    // a tmpfs, then bind the handful of device nodes a program
-                    // actually needs. binding individual nodes rather than
-                    // mounting devtmpfs means /dev/mem and friends are simply
-                    // absent rather than present-but-denied.
-                    //
-                    // the node list and the layout follow bubblewrap exactly,
-                    // because guests depend on the details: six real devices
-                    // bound in, then stdin/stdout/stderr as SYMLINKS into
-                    // /proc/self/fd (they are not devices and cannot be bound),
-                    // then a devpts instance with a ptmx symlink so a guest can
-                    // actually allocate a pty.
-                    b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
-                    // mode=0755 is NOT cosmetic, and it is the one detail here
-                    // that is easy to leave out.
-                    //
-                    // tmpfs defaults to 1777 -- world-writable plus the STICKY
-                    // bit. sticky means the kernel refuses to let you touch a
-                    // file you do not own, and O_CREAT counts as touching even
-                    // when the file already exists. every device node below is
-                    // bind-mounted from the host and owned by the outer root, so
-                    // with the default mode `sh -c 'cmd > /dev/null'` fails with
-                    // EACCES: the shell always passes O_CREAT on `>`.
-                    //
-                    // that reads exactly like a landlock denial, which is what
-                    // makes it worth a comment -- it is not. it reproduces with
-                    // zero landlock rules in the plan, and no grant fixes it.
-                    // size=1m: only symlinks, mount points and empty bind
-                    // targets live on this tmpfs. without a size it defaults
-                    // to half of RAM, and /dev/shm used to be a plain dir on
-                    // it, so a guest could fill host memory through it.
-                    b.op(OpCode::mount, MountOp{b.intern("tmpfs"), b.intern(dst),
-                                                b.intern("tmpfs"), b.intern("mode=0755,size=1m"),
-                                                kMsNosuid | kMsNoexec});
-                    for (const char* node : {"null", "zero", "full", "random", "urandom",
-                                             "tty"}) {
-                        std::string host_node = std::string("/dev/") + node;
-                        std::string sand_node = dst + "/" + node;
-                        // a bind mount needs the target to EXIST and to be the
-                        // same kind of thing, so a device node needs an empty
-                        // regular file to land on, not a directory.
-                        b.op(OpCode::touch, MkdirOp{b.intern(sand_node), 0444, 0});
-                        // optional: /dev/tty does not exist when there is no
-                        // controlling terminal, and a missing device node is not
-                        // a security failure -- it just is not there.
-                        b.op(OpCode::mount,
-                             MountOp{b.intern(host_node), b.intern(sand_node), b.intern("none"),
-                                     Ref{}, kMsBind | kMudMountOptional});
+                        report.record(CapId::device_isolation, Enforcement::partial,
+                                      "procfs leak masking");
+                        break;
                     }
-                    // stdio are symlinks into procfs, not devices.
-                    for (int fdno = 0; fdno < 3; ++fdno) {
-                        static const char* names[] = {"stdin", "stdout", "stderr"};
-                        std::string target = "/proc/self/fd/" + std::to_string(fdno);
+                    case MountKind::devtmpfs: {
+                        // a tmpfs, then bind the handful of device nodes a program
+                        // actually needs. binding individual nodes rather than
+                        // mounting devtmpfs means /dev/mem and friends are simply
+                        // absent rather than present-but-denied.
+                        //
+                        // the node list and the layout follow bubblewrap exactly,
+                        // because guests depend on the details: six real devices
+                        // bound in, then stdin/stdout/stderr as SYMLINKS into
+                        // /proc/self/fd (they are not devices and cannot be bound),
+                        // then a devpts instance with a ptmx symlink so a guest can
+                        // actually allocate a pty.
+                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
+                        // mode=0755 is NOT cosmetic, and it is the one detail here
+                        // that is easy to leave out.
+                        //
+                        // tmpfs defaults to 1777 -- world-writable plus the STICKY
+                        // bit. sticky means the kernel refuses to let you touch a
+                        // file you do not own, and O_CREAT counts as touching even
+                        // when the file already exists. every device node below is
+                        // bind-mounted from the host and owned by the outer root, so
+                        // with the default mode `sh -c 'cmd > /dev/null'` fails with
+                        // EACCES: the shell always passes O_CREAT on `>`.
+                        //
+                        // that reads exactly like a landlock denial, which is what
+                        // makes it worth a comment -- it is not. it reproduces with
+                        // zero landlock rules in the plan, and no grant fixes it.
+                        // size=1m: only symlinks, mount points and empty bind
+                        // targets live on this tmpfs. without a size it defaults
+                        // to half of RAM, and /dev/shm used to be a plain dir on
+                        // it, so a guest could fill host memory through it.
+                        b.op(OpCode::mount, MountOp{b.intern("tmpfs"), b.intern(dst),
+                                                    b.intern("tmpfs"), b.intern("mode=0755,size=1m"),
+                                                    kMsNosuid | kMsNoexec});
+                        for (const char* node : {"null", "zero", "full", "random", "urandom",
+                                                 "tty"}) {
+                            std::string host_node = std::string("/dev/") + node;
+                            std::string sand_node = dst + "/" + node;
+                            // a bind mount needs the target to EXIST and to be the
+                            // same kind of thing, so a device node needs an empty
+                            // regular file to land on, not a directory.
+                            b.op(OpCode::touch, MkdirOp{b.intern(sand_node), 0444, 0});
+                            // optional: /dev/tty does not exist when there is no
+                            // controlling terminal, and a missing device node is not
+                            // a security failure -- it just is not there.
+                            b.op(OpCode::mount,
+                                 MountOp{b.intern(host_node), b.intern(sand_node), b.intern("none"),
+                                         Ref{}, kMsBind | kMudMountOptional});
+                        }
+                        // stdio are symlinks into procfs, not devices.
+                        for (int fdno = 0; fdno < 3; ++fdno) {
+                            static const char* names[] = {"stdin", "stdout", "stderr"};
+                            std::string target = "/proc/self/fd/" + std::to_string(fdno);
+                            b.op(OpCode::symlink_at,
+                                 SymlinkOp{b.intern(target), b.intern(dst + "/" + names[fdno])});
+                        }
+                        // and so are these two: /dev/fd is the classic alias for a
+                        // process's own descriptor table, /dev/core for its memory.
                         b.op(OpCode::symlink_at,
-                             SymlinkOp{b.intern(target), b.intern(dst + "/" + names[fdno])});
-                    }
-                    // and so are these two: /dev/fd is the classic alias for a
-                    // process's own descriptor table, /dev/core for its memory.
-                    b.op(OpCode::symlink_at,
-                         SymlinkOp{b.intern("/proc/self/fd"), b.intern(dst + "/fd")});
-                    b.op(OpCode::symlink_at,
-                         SymlinkOp{b.intern("/proc/kcore"), b.intern(dst + "/core")});
-                    // a private devpts, so a guest can open a pty without
-                    // reaching the host's. newinstance is what keeps it private.
-                    b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst + "/pts"), 0755, 0});
-                    b.op(OpCode::mount,
-                         MountOp{b.intern("devpts"), b.intern(dst + "/pts"), b.intern("devpts"),
-                                 b.intern("newinstance,ptmxmode=0666,mode=620"),
-                                 kMsNosuid | kMsNoexec | kMudMountOptional});
-                    b.op(OpCode::symlink_at,
-                         SymlinkOp{b.intern("pts/ptmx"), b.intern(dst + "/ptmx")});
-                    // /dev/shm is its own tmpfs with a cap, the way docker
-                    // does it (64 MiB unless the mount asks for more). 1777
-                    // because POSIX shm_open needs any user to create there.
-                    b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst + "/shm"), 0755, 0});
-                    {
-                        const std::uint64_t shm = m.size ? m.size : (64ull << 20);
-                        const std::string opts = "mode=1777,size=" + std::to_string(shm);
+                             SymlinkOp{b.intern("/proc/self/fd"), b.intern(dst + "/fd")});
+                        b.op(OpCode::symlink_at,
+                             SymlinkOp{b.intern("/proc/kcore"), b.intern(dst + "/core")});
+                        // a private devpts, so a guest can open a pty without
+                        // reaching the host's. newinstance is what keeps it private.
+                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst + "/pts"), 0755, 0});
                         b.op(OpCode::mount,
-                             MountOp{b.intern("tmpfs"), b.intern(dst + "/shm"),
-                                     b.intern("tmpfs"), b.intern(opts),
-                                     kMsNosuid | kMsNodev | kMsNoexec});
-                    }
-
-                    report.record(CapId::device_isolation, Enforcement::strong, "dev allowlist");
-                    break;
-                }
-                case MountKind::symlink: {
-                    b.op(OpCode::symlink_at,
-                         SymlinkOp{b.intern(m.source), b.intern(dst)});
-                    break;
-                }
-                case MountKind::mask: {
-                    // make the path be nothing: this mask's own empty dir or
-                    // empty file (see the staging above). both binds are
-                    // optional, so whichever does not match the target's kind
-                    // fails harmlessly: a dir onto a file is ENOTDIR, a file
-                    // onto a dir is EISDIR. the target itself is never written.
-                    //
-                    // NOT a landlock deny: landlock has no negative rule, so a
-                    // deny under a grant is silently inherited. see
-                    // MountKind::mask.
-                    const std::size_t i = mask_index++;
-                    for (const char kind : {'d', 'f'})
-                        b.op(OpCode::mount,
-                             MountOp{b.intern(mask_object(i, kind)), b.intern(dst), b.intern("none"), Ref{},
-                                     kMsBind | kMsNosuid | kMsNodev | kMsNoexec | kMsSilent |
-                                         kMudMountOptional});
-                    break;
-                }
-                case MountKind::dir: {
-                    b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), m.perms ? m.perms : 0755u, 0});
-                    break;
-                }
-                case MountKind::mqueue: {
-                    // a posix message queue filesystem, its own instance, so the
-                    // guest cannot see or write host queues.
-                    //
-                    // NOT optional: mounting mqueue needs privilege an
-                    // unprivileged user namespace does not have, so this usually
-                    // fails -- and bubblewrap fails too. making it optional would
-                    // mean mudbin "succeeds" with no /dev/mqueue while the caller
-                    // believes they got one, which is exactly the kind of quiet
-                    // divergence this library exists to avoid.
-                    b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
-                    b.op(OpCode::mount,
-                         MountOp{b.intern("mqueue"), b.intern(dst), b.intern("mqueue"), Ref{},
-                                 kMsNosuid | kMsNodev | kMsNoexec});
-                    break;
-                }
-
-                case MountKind::file:
-                case MountKind::bind_data:
-                case MountKind::bind_data_ro: {
-                    // copy the caller's fd into the tree. the fd number travels
-                    // in the op, and the copy happens post-fork where we are
-                    // already inside the namespace -- so the bytes land on OUR
-                    // tmpfs and never touch a host path.
-                    std::uint32_t flags = 0;
-                    if (m.kind != MountKind::file) flags |= 1;  // bind it in
-                    if (m.kind == MountKind::bind_data_ro) flags |= 2;  // read-only
-                    b.op(OpCode::write_fd_content,
-                         WriteFdContentOp{b.intern(dst),
-                                          static_cast<std::int32_t>(m.content_fd),
-                                          m.perms ? m.perms : 0644u, flags, 0});
-                    break;
-                }
-
-                case MountKind::overlay:
-                case MountKind::tmp_overlay:
-                case MountKind::ro_overlay: {
-                    // overlayfs takes its layers as a comma-separated option
-                    // string, so a layer path containing a comma or a colon has
-                    // to be escaped or the kernel parses it as a separator and
-                    // silently mounts the wrong thing.
-                    auto esc = [](const std::string& p) {
-                        std::string o;
-                        for (char c : p) {
-                            if (c == ',' || c == ':' || c == '\\') o.push_back('\\');
-                            o.push_back(c);
+                             MountOp{b.intern("devpts"), b.intern(dst + "/pts"), b.intern("devpts"),
+                                     b.intern("newinstance,ptmxmode=0666,mode=620"),
+                                     kMsNosuid | kMsNoexec | kMudMountOptional});
+                        b.op(OpCode::symlink_at,
+                             SymlinkOp{b.intern("pts/ptmx"), b.intern(dst + "/ptmx")});
+                        // /dev/shm is its own tmpfs with a cap, the way docker
+                        // does it (64 MiB unless the mount asks for more). 1777
+                        // because POSIX shm_open needs any user to create there.
+                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst + "/shm"), 0755, 0});
+                        {
+                            const std::uint64_t shm = m.size ? m.size : (64ull << 20);
+                            const std::string opts = "mode=1777,size=" + std::to_string(shm);
+                            b.op(OpCode::mount,
+                                 MountOp{b.intern("tmpfs"), b.intern(dst + "/shm"),
+                                         b.intern("tmpfs"), b.intern(opts),
+                                         kMsNosuid | kMsNodev | kMsNoexec});
                         }
-                        return o;
-                    };
 
-                    std::string opts = "lowerdir=";
-                    bool first = true;
-                    for (const auto& l : m.lowers) {
-                        if (!first) opts += ":";
-                        first = false;
-                        opts += esc(l);
+                        report.record(CapId::device_isolation, Enforcement::strong, "dev allowlist");
+                        break;
                     }
-
-                    if (m.kind == MountKind::overlay) {
-                        opts += ",upperdir=" + esc(m.source);
-                        opts += ",workdir=" + esc(m.workdir);
-                    } else if (m.kind == MountKind::tmp_overlay) {
-                        // the upper and work layers live on a tmpfs we mount
-                        // ourselves, so every change the guest makes is
-                        // discarded when the sandbox exits. the tmpfs has to be
-                        // mounted BEFORE the overlay that uses it.
-                        std::string scratch = std::string(kStageBase) + "/ovl" +
-                                              std::to_string(ovl_index);
-                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(scratch), 0755, 0});
+                    case MountKind::symlink: {
+                        b.op(OpCode::symlink_at,
+                             SymlinkOp{b.intern(m.source), b.intern(dst)});
+                        break;
+                    }
+                    case MountKind::mask: {
+                        // make the path be nothing: this mask's own empty dir or
+                        // empty file (see the staging above). both binds are
+                        // optional, so whichever does not match the target's kind
+                        // fails harmlessly: a dir onto a file is ENOTDIR, a file
+                        // onto a dir is EISDIR. the target itself is never written.
+                        //
+                        // NOT a landlock deny: landlock has no negative rule, so a
+                        // deny under a grant is silently inherited. see
+                        // MountKind::mask.
+                        const std::size_t i = mask_index++;
+                        for (const char kind : {'d', 'f'})
+                            b.op(OpCode::mount,
+                                 MountOp{b.intern(mask_object(i, kind)), b.intern(dst), b.intern("none"), Ref{},
+                                         kMsBind | kMsNosuid | kMsNodev | kMsNoexec | kMsSilent |
+                                             kMudMountOptional});
+                        break;
+                    }
+                    case MountKind::dir: {
+                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), m.perms ? m.perms : 0755u, 0});
+                        break;
+                    }
+                    case MountKind::mqueue: {
+                        // a posix message queue filesystem, its own instance, so the
+                        // guest cannot see or write host queues.
+                        //
+                        // NOT optional: mounting mqueue needs privilege an
+                        // unprivileged user namespace does not have, so this usually
+                        // fails -- and bubblewrap fails too. making it optional would
+                        // mean mudbin "succeeds" with no /dev/mqueue while the caller
+                        // believes they got one, which is exactly the kind of quiet
+                        // divergence this library exists to avoid.
+                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
                         b.op(OpCode::mount,
-                             MountOp{b.intern("tmpfs"), b.intern(scratch), b.intern("tmpfs"),
-                                     Ref{}, kMsNosuid | kMsNodev});
-                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(scratch + "/upper"), 0755, 0});
-                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(scratch + "/work"), 0755, 0});
-                        opts += ",upperdir=" + esc(scratch + "/upper");
-                        opts += ",workdir=" + esc(scratch + "/work");
-                        ++ovl_index;
+                             MountOp{b.intern("mqueue"), b.intern(dst), b.intern("mqueue"), Ref{},
+                                     kMsNosuid | kMsNodev | kMsNoexec});
+                        break;
                     }
-                    // ro_overlay gets no upperdir at all, which is what makes
-                    // the merged view unwritable.
 
-                    // userxattr is REQUIRED in a user namespace: without it the
-                    // kernel tries to use trusted.* xattrs, which need
-                    // CAP_SYS_ADMIN in the init namespace, and the mount fails
-                    // with EPERM for no visible reason.
-                    opts += ",userxattr";
+                    case MountKind::file:
+                    case MountKind::bind_data:
+                    case MountKind::bind_data_ro: {
+                        // copy the caller's fd into the tree. the fd number travels
+                        // in the op, and the copy happens post-fork where we are
+                        // already inside the namespace -- so the bytes land on OUR
+                        // tmpfs and never touch a host path.
+                        std::uint32_t flags = 0;
+                        if (m.kind != MountKind::file) flags |= 1;  // bind it in
+                        if (m.kind == MountKind::bind_data_ro) flags |= 2;  // read-only
+                        b.op(OpCode::write_fd_content,
+                             WriteFdContentOp{b.intern(dst),
+                                              static_cast<std::int32_t>(m.content_fd),
+                                              m.perms ? m.perms : 0644u, flags, 0});
+                        break;
+                    }
 
-                    b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
-                    b.op(OpCode::mount,
-                         MountOp{b.intern("overlay"), b.intern(dst), b.intern("overlay"),
-                                 b.intern(opts), kMsNosuid | kMsNodev});
-                    break;
+                    case MountKind::overlay:
+                    case MountKind::tmp_overlay:
+                    case MountKind::ro_overlay: {
+                        // overlayfs takes its layers as a comma-separated option
+                        // string, so a layer path containing a comma or a colon has
+                        // to be escaped or the kernel parses it as a separator and
+                        // silently mounts the wrong thing.
+                        auto esc = [](const std::string& p) {
+                            std::string o;
+                            for (char c : p) {
+                                if (c == ',' || c == ':' || c == '\\') o.push_back('\\');
+                                o.push_back(c);
+                            }
+                            return o;
+                        };
+
+                        std::string opts = "lowerdir=";
+                        bool first = true;
+                        for (const auto& l : m.lowers) {
+                            if (!first) opts += ":";
+                            first = false;
+                            opts += esc(l);
+                        }
+
+                        if (m.kind == MountKind::overlay) {
+                            opts += ",upperdir=" + esc(m.source);
+                            opts += ",workdir=" + esc(m.workdir);
+                        } else if (m.kind == MountKind::tmp_overlay) {
+                            // the upper and work layers live on a tmpfs we mount
+                            // ourselves, so every change the guest makes is
+                            // discarded when the sandbox exits. the tmpfs has to be
+                            // mounted BEFORE the overlay that uses it.
+                            std::string scratch = std::string(kStageBase) + "/ovl" +
+                                                  std::to_string(ovl_index);
+                            b.op(OpCode::mkdir_p, MkdirOp{b.intern(scratch), 0755, 0});
+                            b.op(OpCode::mount,
+                                 MountOp{b.intern("tmpfs"), b.intern(scratch), b.intern("tmpfs"),
+                                         Ref{}, kMsNosuid | kMsNodev});
+                            b.op(OpCode::mkdir_p, MkdirOp{b.intern(scratch + "/upper"), 0755, 0});
+                            b.op(OpCode::mkdir_p, MkdirOp{b.intern(scratch + "/work"), 0755, 0});
+                            opts += ",upperdir=" + esc(scratch + "/upper");
+                            opts += ",workdir=" + esc(scratch + "/work");
+                            ++ovl_index;
+                        }
+                        // ro_overlay gets no upperdir at all, which is what makes
+                        // the merged view unwritable.
+
+                        // userxattr is REQUIRED in a user namespace: without it the
+                        // kernel tries to use trusted.* xattrs, which need
+                        // CAP_SYS_ADMIN in the init namespace, and the mount fails
+                        // with EPERM for no visible reason.
+                        opts += ",userxattr";
+
+                        b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
+                        b.op(OpCode::mount,
+                             MountOp{b.intern("overlay"), b.intern(dst), b.intern("overlay"),
+                                     b.intern(opts), kMsNosuid | kMsNodev});
+                        break;
+                    }
                 }
             }
+        };
+        emit_mounts(d.mounts.mounts(), kNewRoot, {});
+
+        // 3b. the command trees, each on its own staging tmpfs, binding from
+        //     the new root so they see its procfs, /tmp and read-only pins.
+        //     detached before the pivot: nothing of them is left in the tree.
+        for (std::uint32_t k = 0; k < d.command_trees.size(); ++k) {
+            const auto& t = d.command_trees[k];
+            const std::string root = std::string(kStageBase) + "/cmd" + std::to_string(k);
+            b.op(OpCode::mkdir_p, MkdirOp{b.intern(root), 0755, 0});
+            b.op(OpCode::mount, MountOp{b.intern("tmpfs"), b.intern(root), b.intern("tmpfs"),
+                                        b.intern("mode=0755"), kMsNosuid | kMsNodev});
+            emit_mounts(t.mounts.mounts(), root, kNewRoot);
+            b.op(OpCode::detach_tree, DetachTreeOp{b.intern(root), k, t.child_fd});
         }
 
         // 4. pivot into the new tree and detach the old one.
@@ -1012,6 +1066,10 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             // INHERITED it, and closing it there unbinds the socket.
             if (cr.keep_count < sizeof cr.keep / sizeof cr.keep[0])
                 cr.keep[cr.keep_count++] = kProxyListenFdSentinel;
+            // and the detached command trees, placed at their numbers before exec.
+            for (std::uint32_t t = 0; t < d.command_trees.size(); ++t)
+                if (cr.keep_count < sizeof cr.keep / sizeof cr.keep[0])
+                    cr.keep[cr.keep_count++] = kTreeFdSentinelBase + t;
             // and whatever descriptors the CALLER will ask spawn() to carry in.
             //
             // the sentinels are always emitted, even though most callers use
@@ -1724,6 +1782,11 @@ SetupNeeds setup_needs(const Plan& plan) {
                 ns |= ns_type::mount.bits();
                 use(cap_num::sys_admin);
                 use(cap_num::sys_chroot);
+                break;
+            // OPEN_TREE_CLONE makes an anonymous mount namespace (Landlock docs).
+            case OpCode::detach_tree:
+                ns |= ns_type::mount.bits();
+                use(cap_num::sys_admin);
                 break;
             case OpCode::drop_caps: use(cap_num::setpcap); break;
             // set_ids adopts the one id the userns maps, which the process already

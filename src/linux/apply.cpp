@@ -897,6 +897,26 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 if (rc < 0) return die(Errc::permission_denied, "enter_tree: setns", err);
                 return true;
             }
+            case OpCode::detach_tree: {
+                DetachTreeOp op{};
+                if (!decode(payload, op) || op.slot >= kMaxCommandTrees || op.child_fd < 3)
+                    return die(Errc::invalid_policy, "detach_tree", 0);
+                const char* path = cstr(op.path);
+                if (!path) return die(Errc::invalid_policy, "detach_tree", 0);
+                // a detached copy made in this mount namespace, so commands still
+                // in it may copy it again (check_anonymous_mnt). pinned mount
+                // namespaces (snapd's) are dropped: they cannot enter a younger one.
+                constexpr long kSysOpenTree = 428;
+                constexpr long kOpenTreeClone = 1, kDropMntnsMounts = 1 << 2, kAtRecursive = 0x8000;
+                const long fd = sys(kSysOpenTree, AT_FDCWD, reinterpret_cast<long>(path),
+                                    kOpenTreeClone | kDropMntnsMounts | kAtRecursive | O_CLOEXEC);
+                if (fd < 0) return die(Errc::permission_denied, "detach_tree: open_tree", errno);
+                if (sys(SYS_umount2, reinterpret_cast<long>(path), MNT_DETACH) < 0)
+                    return die(Errc::permission_denied, "detach_tree: umount", errno);
+                fds.tree_out[op.slot] = static_cast<int>(fd);
+                fds.tree_out_child[op.slot] = op.child_fd;
+                return true;
+            }
             case OpCode::bind_target: {
                 BindTargetOp op{};
                 if (!decode(payload, op)) return die(Errc::invalid_policy, "bind_target", 0);
@@ -1310,6 +1330,10 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                     else if (want == kProxyListenFdSentinel) want = fds.proxy_keep;
                     else if (want == kRelayFdSentinel) want = fds.relay;
                     else if (want == kRelayFd2Sentinel) want = fds.relay2;
+                    else if (want >= kTreeFdSentinelBase && want < kTreeFdSentinelBase + kMaxCommandTrees) {
+                        const int t = fds.tree_out[want - kTreeFdSentinelBase];
+                        want = t < 0 ? 0xffffffffu : static_cast<std::uint32_t>(t);
+                    }
                     else if (want >= kPreservedFdSentinelBase &&
                              want < kPreservedFdSentinelBase + kMaxPreservedFds)
                         want = fds.preserved[want - kPreservedFdSentinelBase];

@@ -159,6 +159,9 @@ enum class OpCode : std::uint16_t {
     // own with open_tree(OPEN_TREE_NAMESPACE) and setns into it. replaces every
     // mount op: a process under Landlock cannot mount, but it can do this.
     enter_tree,
+    // clone the tree built at `path` (OPEN_TREE_CLONE, recursive), keep the
+    // descriptor for the guest at `child_fd`, and unmount the staging copy.
+    detach_tree,
 };
 
 constexpr Phase phase_of(OpCode c) {
@@ -176,7 +179,8 @@ constexpr Phase phase_of(OpCode c) {
         case OpCode::pivot_into_newroot:
         case OpCode::umount:
         case OpCode::set_times:
-        case OpCode::enter_tree: return Phase::mounts;
+        case OpCode::enter_tree:
+        case OpCode::detach_tree: return Phase::mounts;
         // the loopback listener belongs to the OUTER setup process: the
         // namespace phase runs before the fork into the pid namespace, so the
         // descriptor is held by a process that outlives the guest's exec.
@@ -238,6 +242,7 @@ constexpr const char* to_string(OpCode c) {
         case OpCode::landlock_rule_nofollow: return "landlock_rule_nofollow";
         case OpCode::set_times: return "set_times";
         case OpCode::enter_tree: return "enter_tree";
+        case OpCode::detach_tree: return "detach_tree";
         case OpCode::landlock_net_rule: return "landlock_net";
         case OpCode::landlock_enforce: return "landlock_enforce";
         case OpCode::drop_caps: return "drop_caps";
@@ -326,6 +331,11 @@ struct Dup2Op {
     std::int32_t from;
     std::int32_t to;
 };
+struct DetachTreeOp {
+    Ref path;
+    std::uint32_t slot;   // < kMaxCommandTrees
+    std::int32_t child_fd;
+};
 struct CloseRangeOp {
     std::uint32_t lo;
     std::uint32_t hi;
@@ -356,6 +366,10 @@ inline constexpr std::uint32_t kRelayFd2Sentinel = 0xfffffffcu;
 // loopback, with no error anywhere. apply() fills this in once the listener
 // exists, which is before the sweep in every ordering.
 inline constexpr std::uint32_t kProxyListenFdSentinel = 0xfffffffbu;
+// the detached command trees (detach_tree), kept until they are placed at
+// their child numbers just before exec. slot N is kTreeFdSentinelBase + N.
+inline constexpr std::uint32_t kMaxCommandTrees = 2;
+inline constexpr std::uint32_t kTreeFdSentinelBase = 0xfffffff8u;
 
 // descriptors the CALLER asked to carry into the guest (Command::fds and the
 // stdio shorthand). a range rather than one sentinel, because an embedder
@@ -368,6 +382,9 @@ inline constexpr std::uint32_t kProxyListenFdSentinel = 0xfffffffbu;
 // exec, which presents as a command that produces no output at all.
 inline constexpr std::uint32_t kPreservedFdSentinelBase = 0xfffffff0u;
 inline constexpr std::uint32_t kMaxPreservedFds = 8;
+// proof: by construction -- the sentinel ranges are disjoint and below the single ones.
+static_assert(kPreservedFdSentinelBase + kMaxPreservedFds <= kTreeFdSentinelBase &&
+              kTreeFdSentinelBase + kMaxCommandTrees <= kProxyListenFdSentinel);
 
 // The descriptors a plan's sentinels stand for, filled in by spawn() in the
 // child just before apply(): the pipes do not exist when the plan is compiled.
@@ -388,6 +405,9 @@ struct ApplyFds {
     int notify_fd = -1;
     // the prebuilt tree enter_tree copies (Command::tree_fd); -1 when none.
     int tree_fd = -1;
+    // detach_tree's descriptors and where each must land in the guest.
+    int tree_out[kMaxCommandTrees] = {-1, -1};
+    int tree_out_child[kMaxCommandTrees] = {-1, -1};
     // the guest-side proxy listener opened by loopback_up, and the port the
     // kernel chose for it. -1/0 when the plan did not ask for one.
     int proxy_listen_fd = -1;

@@ -65,6 +65,14 @@ struct EnvVar {
 inline constexpr std::uint32_t kUnsetId = 0xffffffffu;
 
 // the phase-independent payload. the Policy<Phase> wrapper adds the typestate.
+// a mount tree a session builds for the commands it will spawn later, handed to
+// its guest as a detached tree at `child_fd` (see Policy::command_tree).
+struct CommandTree {
+    MountPlan mounts{};
+    int child_fd{-1};
+    friend bool operator==(const CommandTree&, const CommandTree&) = default;
+};
+
 struct PolicyData {
     FsAuthority fs{};
     NetAuthority net{};
@@ -195,6 +203,9 @@ struct PolicyData {
     // the Landlock rules and the report.
     bool enter_tree{false};
 
+    // trees built alongside this one, for commands that enter them later.
+    std::vector<CommandTree> command_trees{};
+
     // an SELinux label for the exec'd process / for created files. not applied
     // unless the host has SELinux, and the report says so.
     std::string exec_label{};
@@ -255,6 +266,7 @@ struct PolicyData {
         r.gid = gid;
         r.as_pid_1 = as_pid_1 && o.as_pid_1;
         r.enter_tree = enter_tree || o.enter_tree;
+        r.command_trees = command_trees;
         r.exec_label = exec_label;
         r.file_label = file_label;
         return r;
@@ -641,6 +653,11 @@ class Policy<Draft> {
         return std::move(*this);
     }
 
+    // build `tree`'s mounts too, inside this policy's new root so they see what
+    // it binds, and hand the guest a detached copy at `child_fd`. the guest
+    // passes it as Command::tree_fd to commands compiled with enter_tree().
+    Policy&& command_tree(const Policy<Sealed>& tree, int child_fd) &&;
+
     // the tree is prebuilt and handed over as Command::tree_fd; see PolicyData.
     Policy&& enter_tree() && {
         data_.enter_tree = true;
@@ -720,6 +737,11 @@ class Policy<Sealed> {
     explicit Policy(PolicyData d) : data_(std::move(d)) {}
     PolicyData data_;
 };
+
+inline Policy<Draft>&& Policy<Draft>::command_tree(const Policy<Sealed>& tree, int child_fd) && {
+    data_.command_trees.push_back({tree.data().mounts, child_fd});
+    return std::move(*this);
+}
 
 inline Policy<Sealed> Policy<Draft>::seal() && {
     data_.fs.normalize();

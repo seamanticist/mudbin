@@ -9,6 +9,7 @@
 #include "mudbin/policy/profiles.hpp"
 #include "mudbin/policy/profiles_i386.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <set>
 #include <string>
@@ -807,6 +808,53 @@ int main() {
         CHECK(!compile(tree().enter_tree().seal(), no_userns).has_value());
         for (const char* f : {"/.env", "/a.txt", "/new.pem"}) ::unlink((w + f).c_str());
         ::rmdir(ws);
+    }
+
+    // -- command_tree: built in the session, detached before its pivot ------
+    {
+        const auto tree = Policy<Draft>{}.ro_bind("/usr", "/usr").bind("/w", "/w").mask("/w/.env")
+                              .syscall_profile(profiles::compiler()).seal();
+        auto c = compile(Policy<Draft>{}.dev_bind("/", "/").command_tree(tree, 3)
+                             .syscall_profile(profiles::compiler()).seal(),
+                         HostCapabilities::modern_linux());
+        CHECK(c.has_value());
+        if (c) {
+            std::vector<OpCode> order;
+            std::vector<std::string> sources;
+            bool keeps_tree = false;
+            c->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                order.push_back(code);
+                if (code == OpCode::mount) {
+                    MountOp op{};
+                    Plan::decode(payload, op);
+                    const char* t = c->plan.cstr(op.target);
+                    const char* src = c->plan.cstr(op.source);
+                    if (t && std::string_view{t}.starts_with("/tmp/.mud/cmd0/") && src) sources.emplace_back(src);
+                }
+                if (code == OpCode::close_range) {
+                    CloseRangeOp op{};
+                    Plan::decode(payload, op);
+                    for (std::uint32_t k = 0; k < op.keep_count; ++k)
+                        keeps_tree |= op.keep[k] == kTreeFdSentinelBase;
+                }
+                return true;
+            });
+            const auto at = [&](OpCode o) { return std::find(order.begin(), order.end(), o) - order.begin(); };
+            CHECK(at(OpCode::detach_tree) < at(OpCode::pivot_root));
+            CHECK(keeps_tree);
+            // binds come from the session's new root, so they carry its pins and procfs.
+            CHECK(std::find(sources.begin(), sources.end(), "/tmp/.mud/newroot/usr") != sources.end());
+            CHECK(setup_needs(c->plan).namespaces.any(ns_type::mount));
+        }
+        // refused: no tree here to build it in; an fd below 3; a kind a copy cannot carry.
+        HostCapabilities mountless = HostCapabilities::modern_linux();
+        mountless.mount_namespaces = false;
+        CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").command_tree(tree, 3).seal(), mountless).has_value());
+        CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").command_tree(tree, 1).seal(),
+                       HostCapabilities::modern_linux()).has_value());
+        const auto overlaid = Policy<Draft>{}.tmp_overlay({"/usr"}, "/usr").seal();
+        CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").command_tree(overlaid, 3).seal(),
+                       HostCapabilities::modern_linux()).has_value());
     }
 
     // -- profiles are sane -------------------------------------------------

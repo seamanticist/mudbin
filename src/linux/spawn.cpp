@@ -88,6 +88,9 @@ std::string_view static_mechanism(const char* got) noexcept {
         "cgroups are linux-only",
         "chdir",
         "close_range",
+        "detach_tree",
+        "detach_tree: open_tree",
+        "detach_tree: umount",
         "die_with_parent",
         "drop_caps",
         "drop_caps: capget",
@@ -716,12 +719,12 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         // dup2 lands, so no assignment can clobber a source that has not been
         // consumed yet.
         {
-            Command::FdMap maps[Command::kMaxFdMaps];
+            Command::FdMap maps[Command::kMaxFdMaps + kMaxCommandTrees];
             int n = 0;
             // stdio shorthand expands first, so an explicit fds[] entry for the
             // same child_fd wins by being applied later.
             auto add = [&](int parent, int child) {
-                if (parent == -1 || n >= Command::kMaxFdMaps) return;
+                if (parent == -1 || n >= Command::kMaxFdMaps + static_cast<int>(kMaxCommandTrees)) return;
                 maps[n].parent_fd = parent;
                 maps[n].child_fd = child;
                 ++n;
@@ -737,6 +740,9 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
             add(resolve(cmd.stderr_fd), 2);
             for (int i = 0; i < cmd.fd_count && i < Command::kMaxFdMaps; ++i)
                 add(cmd.fds[i].parent_fd, cmd.fds[i].child_fd);
+            // the command trees this plan detached (Policy::command_tree).
+            for (std::uint32_t t = 0; t < kMaxCommandTrees; ++t)
+                if (afds.tree_out[t] >= 0) add(afds.tree_out[t], afds.tree_out_child[t]);
 
             int highest = 2;
             for (int i = 0; i < n; ++i)
