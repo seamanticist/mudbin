@@ -75,6 +75,7 @@ int own_pty() {
     if (pid == 0) {
         const int tty = ::open("/dev/tty", O_RDWR | O_CLOEXEC);
         if (tty < 0) ::_exit(31);
+        if (!::isatty(tty)) ::_exit(36);
         char c = 'x';
         if (::ioctl(tty, TIOCSTI, &c) == 0 || errno != EPERM) ::_exit(32);
         ::_exit(::write(tty, "p", 1) == 1 ? 0 : 33);

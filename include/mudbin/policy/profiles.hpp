@@ -478,6 +478,7 @@ inline SyscallPolicy base() {
         0x5402,  // TCSETS
         0x5403,  // TCSETSW
         0x5404,  // TCSETSF
+        0x802C542A, 0x402C542B, 0x402C542C, 0x402C542D,  // the same four on termios2 (newer glibc's isatty)
         0x5405,  // TCGETA
         0x5409,  // TCSBRK
         0x540A,  // TCXONC
@@ -866,6 +867,7 @@ inline SyscallPolicy base() {
         0x5402,  // TCSETS
         0x5403,  // TCSETSW
         0x5404,  // TCSETSF
+        0x802C542A, 0x402C542B, 0x402C542C, 0x402C542D,  // the same four on termios2 (newer glibc's isatty)
         0x5405,  // TCGETA
         0x5409,  // TCSBRK
         0x540A,  // TCXONC

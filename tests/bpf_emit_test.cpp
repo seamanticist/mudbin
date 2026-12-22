@@ -651,8 +651,12 @@ int main() {
                 std::uint64_t a[6] = {1, v, 0, 0, 0, 0};
                 CHECK_EQ(evaluate_with_args(*after, nr, arch, a), kRetErrno | 1);
             }
-            std::uint64_t tcgets[6] = {1, 0x5401, 0, 0, 0, 0};
-            CHECK_EQ(evaluate_with_args(*after, nr, arch, tcgets), kRetAllow);
+            // isatty(): TCGETS, or TCGETS2 in newer glibc, with or without ptys.
+            for (std::uint32_t v : {0x5401u, 0x802C542Au}) {
+                std::uint64_t a[6] = {1, v, 0, 0, 0, 0};
+                CHECK_EQ(evaluate_with_args(*before, nr, arch, a), kRetAllow);
+                CHECK_EQ(evaluate_with_args(*after, nr, arch, a), kRetAllow);
+            }
         };
         check(profiles::base(), 16, kAuditArchX86_64);
         check(profiles_i386::base(), 54, kAuditArchI386);

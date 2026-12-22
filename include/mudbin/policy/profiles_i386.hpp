@@ -206,6 +206,7 @@ inline SyscallPolicy base() {
     // TIOCSTI either.
     static constexpr std::uint32_t kIoctlAllowed[] = {
         0x5401, 0x5402, 0x5403, 0x5404, 0x5405,   // TCGETS .. TCGETA
+        0x802C542A, 0x402C542B, 0x402C542C, 0x402C542D,   // TCGETS2 .. TCSETSF2
         0x5409, 0x540A, 0x540B,                   // TCSBRK, TCXONC, TCFLSH
         0x5413, 0x5414,                           // TIOCGWINSZ, TIOCSWINSZ
         0x540F, 0x5410, 0x5429,                   // TIOCGPGRP, TIOCSPGRP, TIOCGSID
