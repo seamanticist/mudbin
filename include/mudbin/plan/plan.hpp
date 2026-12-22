@@ -162,6 +162,10 @@ enum class OpCode : std::uint16_t {
     // clone the tree built at `path` (OPEN_TREE_CLONE, recursive), keep the
     // descriptor for the guest at `child_fd`, and unmount the staging copy.
     detach_tree,
+    // a landlock rule on `path` inside the tree detached into `slot`, opened
+    // beneath its root without symlinks. the session's own rules sit on its
+    // view, and a walk up from a file in the tree never reaches them.
+    landlock_tree_rule,
 };
 
 constexpr Phase phase_of(OpCode c) {
@@ -202,6 +206,7 @@ constexpr Phase phase_of(OpCode c) {
         case OpCode::set_ids: return Phase::process;
         case OpCode::landlock_rule:
         case OpCode::landlock_rule_nofollow:
+        case OpCode::landlock_tree_rule:
         case OpCode::landlock_net_rule:
         case OpCode::landlock_enforce: return Phase::landlock;
         case OpCode::drop_caps:
@@ -243,6 +248,7 @@ constexpr const char* to_string(OpCode c) {
         case OpCode::set_times: return "set_times";
         case OpCode::enter_tree: return "enter_tree";
         case OpCode::detach_tree: return "detach_tree";
+        case OpCode::landlock_tree_rule: return "landlock_tree_rule";
         case OpCode::landlock_net_rule: return "landlock_net";
         case OpCode::landlock_enforce: return "landlock_enforce";
         case OpCode::drop_caps: return "drop_caps";
@@ -441,6 +447,12 @@ struct SetIdsOp {
 struct LandlockRuleOp {
     Ref path;
     std::uint64_t allowed;  // landlock access bits
+};
+struct LandlockTreeRuleOp {
+    Ref path;               // absolute in the tree's own view
+    std::uint32_t slot;     // < kMaxCommandTrees
+    std::uint32_t _pad;
+    std::uint64_t allowed;
 };
 // a network rule: which TCP operations are permitted on one port.
 struct LandlockNetRuleOp {

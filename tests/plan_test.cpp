@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <map>
 #include <set>
 #include <string>
 #include <unistd.h>
@@ -888,6 +889,37 @@ int main() {
         const auto overlaid = Policy<Draft>{}.tmp_overlay({"/usr"}, "/usr").seal();
         CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").command_tree(overlaid, 3).seal(),
                        HostCapabilities::modern_linux()).has_value());
+
+        // the session layer reaches into the tree only through rules anchored in it:
+        // a bind gets the session's rights at its source met with the tree's, a
+        // fresh mount the tree's, the root a listing, a mask nothing.
+        const auto scratch = Policy<Draft>{}.ro_bind("/usr", "/usr").bind("/w", "/w").mask("/w/.env")
+                                 .tmpfs("/scratch").syscall_profile(profiles::compiler()).seal();
+        auto s = compile(Policy<Draft>{}.dev_bind("/", "/").ro_bind("/w", "/w").command_tree(scratch, 3)
+                             .syscall_profile(profiles::compiler()).seal(),
+                         HostCapabilities::modern_linux());
+        CHECK(s.has_value());
+        if (s) {
+            std::map<std::string, std::uint64_t> rules;
+            bool after_detach = true, detached = false;
+            s->plan.for_each([&](OpCode code, std::span<const std::byte> payload) {
+                detached |= code == OpCode::detach_tree;
+                if (code != OpCode::landlock_tree_rule) return true;
+                LandlockTreeRuleOp op{};
+                if (!Plan::decode(payload, op) || op.slot != 0) return true;
+                after_detach &= detached;
+                if (const char* p = s->plan.cstr(op.path)) rules[p] = op.allowed;
+                return true;
+            });
+            constexpr std::uint64_t kWriteFile = 1ull << 1, kReadDir = 1ull << 3;
+            CHECK(after_detach);
+            CHECK(rules.size() == 4);
+            CHECK(rules["/"] == kReadDir);
+            CHECK(rules["/usr"] != 0 && (rules["/usr"] & kWriteFile) == 0);
+            CHECK(rules["/w"] == rules["/usr"]);   // the session's read-only /w wins over the tree's rw bind
+            CHECK((rules["/scratch"] & kWriteFile) != 0);
+            CHECK(!rules.contains("/w/.env"));
+        }
     }
 
     // -- profiles are sane -------------------------------------------------

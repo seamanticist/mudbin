@@ -511,6 +511,21 @@ struct LandlockPathBeneathAttr {
 
 constexpr int kLandlockRuleTypePathBeneath = 1;
 
+// add a path_beneath rule on `fd`. landlock rejects directory-only rights on a
+// regular file and the compiler cannot know which a path is (the plan may be
+// applied elsewhere), so EINVAL retries with the file-applicable subset.
+long add_beneath_rule(int ll_fd, long fd, std::uint64_t allowed) {
+    LandlockPathBeneathAttr attr{allowed, static_cast<std::int32_t>(fd)};
+    long rc = sys(kSysLandlockAddRule, ll_fd, kLandlockRuleTypePathBeneath, reinterpret_cast<long>(&attr), 0);
+    if (rc < 0 && errno == EINVAL) {
+        constexpr std::uint64_t kFileOnly = (1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 14);
+        attr.allowed_access = allowed & kFileOnly;
+        if (attr.allowed_access != 0)
+            rc = sys(kSysLandlockAddRule, ll_fd, kLandlockRuleTypePathBeneath, reinterpret_cast<long>(&attr), 0);
+    }
+    return rc;
+}
+
 // ---------------------------------------------------------------------------
 // mountinfo, for the recursive remount below.
 //
@@ -1577,23 +1592,27 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                     // than refusing to start.
                     return true;
                 }
-                LandlockPathBeneathAttr attr{op.allowed, static_cast<std::int32_t>(fd)};
-                long rc = sys(kSysLandlockAddRule, ll_fd, kLandlockRuleTypePathBeneath,
-                              reinterpret_cast<long>(&attr), 0);
-                if (rc < 0 && errno == EINVAL) {
-                    // landlock rejects directory-only rights on a regular file.
-                    // the compiler cannot know which a path is (the plan may be
-                    // applied elsewhere), so retry with the file-applicable
-                    // subset rather than failing the whole sandbox.
-                    constexpr std::uint64_t kFileOnly =
-                        (1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 14);
-                    attr.allowed_access = op.allowed & kFileOnly;
-                    if (attr.allowed_access != 0)
-                        rc = sys(kSysLandlockAddRule, ll_fd, kLandlockRuleTypePathBeneath,
-                                 reinterpret_cast<long>(&attr), 0);
-                }
+                const long rc = add_beneath_rule(ll_fd, fd, op.allowed);
+                const int err = errno;
                 sys(SYS_close, fd);
-                if (rc < 0) return die(Errc::permission_denied, "landlock_add_rule", errno);
+                if (rc < 0) return die(Errc::permission_denied, "landlock_add_rule", err);
+                return true;
+            }
+            case OpCode::landlock_tree_rule: {
+                LandlockTreeRuleOp op{};
+                if (!decode(payload, op) || op.slot >= kMaxCommandTrees || fds.tree_out[op.slot] < 0)
+                    return die(Errc::invalid_policy, "landlock_tree_rule", 0);
+                if (ll_fd < 0) return die(Errc::invalid_policy, "landlock: rule before enforce", 0);
+                const char* path = cstr(op.path);
+                if (!path || path[0] != '/') return die(Errc::invalid_policy, "landlock_tree_rule", 0);
+                while (*path == '/') ++path;
+                const long fd = open_beneath(fds.tree_out[op.slot], *path ? path : ".",
+                                             O_PATH | O_CLOEXEC | O_NOFOLLOW, 0);
+                if (fd < 0) return true;   // an optional mount that is not there: nothing to reach
+                const long rc = add_beneath_rule(ll_fd, fd, op.allowed);
+                const int err = errno;
+                sys(SYS_close, fd);
+                if (rc < 0) return die(Errc::permission_denied, "landlock_tree_rule", err);
                 return true;
             }
             case OpCode::landlock_net_rule: {
