@@ -2,16 +2,18 @@
 
 // what the child tells spawn() before its exec, read by the parent. up to two messages: the
 // proxy listener ('P', sent first when the plan opens one), then the broker's listener, a
-// failure report, or EOF once the guest runs. one deadline covers all of it.
+// failure report, or EOF once the guest runs. one timer covers all of it.
 
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
-#include <ctime>
 
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/timerfd.h>
 #include <sys/uio.h>
+
+#include "mudbin/core/fd.hpp"
 
 namespace mud::detail {
 
@@ -33,28 +35,28 @@ struct SetupReport {
     std::uint64_t proxy_netns_ino{0};
 };
 
-inline std::int64_t monotonic_ms() {
-    struct timespec t{};
-    ::clock_gettime(CLOCK_MONOTONIC, &t);
-    return std::int64_t{t.tv_sec} * 1000 + t.tv_nsec / 1'000'000;
+// a timer that turns readable `seconds` from now, once. invalid with errno set on failure.
+inline OwnedFd one_shot_timer(int seconds) {
+    OwnedFd t{::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC)};
+    struct itimerspec at{};
+    at.it_value.tv_sec = seconds;
+    if (t.valid() && ::timerfd_settime(t.get(), 0, &at, nullptr) != 0) return OwnedFd{};
+    return t;
 }
 
-// false when nothing arrived on `fd` by `deadline` (monotonic_ms). what is already there counts.
-inline bool readable_by(int fd, std::int64_t deadline) {
-    for (;;) {
-        const std::int64_t left = deadline - monotonic_ms();
-        struct pollfd p{fd, POLLIN, 0};
-        const int r = ::poll(&p, 1, left > 0 ? static_cast<int>(left) : 0);
-        if (r > 0) return true;
-        if (r == 0) return false;
-        if (errno != EINTR) return true;   // let the read report it
-    }
+// false when `timer` ran out and nothing is on `fd`. what is already there counts.
+inline bool readable_before(int fd, int timer) {
+    struct pollfd p[2]{{fd, POLLIN, 0}, {timer, POLLIN, 0}};
+    int r;
+    do r = ::poll(p, 2, -1);
+    while (r < 0 && errno == EINTR);
+    return r < 0 || p[0].revents != 0;   // a poll that failed: let the read report it
 }
 
 // read the child's report. `proxied`: the plan opens a proxy listener, so a 'P' may come first.
-inline SetupReport receive_setup(int fd, bool proxied, std::int64_t deadline) {
+inline SetupReport receive_setup(int fd, bool proxied, int timer) {
     SetupReport out;
-    if (!readable_by(fd, deadline)) {
+    if (!readable_before(fd, timer)) {
         out.timed_out = true;
         return out;
     }
@@ -98,7 +100,7 @@ inline SetupReport receive_setup(int fd, bool proxied, std::int64_t deadline) {
                                                << (8 * k);
                 }
             // the mounts come after the listener, and they are what can hang.
-            if (!readable_by(fd, deadline)) {
+            if (!readable_before(fd, timer)) {
                 out.timed_out = true;
                 return out;
             }

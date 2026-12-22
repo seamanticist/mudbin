@@ -2,8 +2,8 @@
 //
 // The setup limit used to cover only the first message. With a network that is the proxy
 // listener, sent before the mounts, so a setup that hung on a dead mount blocked spawn() for
-// good. The deadline here is always in the past: what was sent must still be read, and what
-// was not must end the wait at once.
+// good. The timer here has always run out: what was sent must still be read, and what was not
+// must end the wait at once.
 
 #include "harness.hpp"
 
@@ -65,7 +65,9 @@ constexpr char kListener[11] = {'P', 0x34, 0x12, 7};
 int main() {
     const int null = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
     CHECK(null >= 0);
-    const auto past = detail::monotonic_ms() - 1;
+    Pair rung;   // stands for a timer that has run out: readable from the start
+    CHECK(::write(rung.child, "x", 1) == 1);
+    const int past = rung.parent;
 
     {   // nothing at all
         Pair p;

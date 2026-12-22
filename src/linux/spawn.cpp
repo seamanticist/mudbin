@@ -205,6 +205,8 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         return std::unexpected(Error{Errc::invalid_policy, "spawn: no program"});
     if (!plan.well_ordered())
         return std::unexpected(Error{Errc::invalid_policy, "spawn: plan not well ordered"});
+    const OwnedFd setup_timer = detail::one_shot_timer(30);
+    if (!setup_timer.valid()) return std::unexpected(Error{Errc::spawn_failed, "timerfd", errno});
 
     // does this plan broker syscalls? if so the listener fd has to make a
     // three-hop journey (guest -> shepherd -> supervisor) for reasons the
@@ -836,9 +838,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
     // bounded: setup takes well under a second, but a guest that blocks in it (a bind or stat
     // on a dead FUSE/NFS mount) would otherwise hold this call forever, and the caller's
     // timeouts only start once we return.
-    constexpr std::int64_t kSetupTimeoutMs = 30'000;
-    const auto r = detail::receive_setup(report[0], plan.has(OpCode::loopback_up),
-                                         detail::monotonic_ms() + kSetupTimeoutMs);
+    const auto r = detail::receive_setup(report[0], plan.has(OpCode::loopback_up), setup_timer.get());
     const auto close_received = [&] {
         for (int fd : {r.proxy_fd, r.dns_fd, r.proxy6_fd, r.dns6_fd, r.notify_fd})
             if (fd >= 0) ::close(fd);
