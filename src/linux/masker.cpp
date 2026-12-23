@@ -127,7 +127,7 @@ int cover_with(const char* with, int target) {
 
 int cover(int target) {
     const int e = cover_with(kMask, target);
-    return e == ENOTDIR ? cover_with(kFolderMask, target) : e;   // a file over a folder
+    return e == EINVAL ? cover_with(kFolderMask, target) : e;   // what a file over a folder gets, among others
 }
 
 // one request. false: the other end is gone.
