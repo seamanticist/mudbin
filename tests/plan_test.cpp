@@ -428,15 +428,12 @@ int main() {
             CHECK(cn->guarantees.strength(CapId::net_isolation) == Enforcement::strong);
             CHECK(!cn->plan.has(OpCode::loopback_up));
         }
-        // a host with no netns cannot pretend: no op, and the claim degrades.
+        // a host with no netns is refused: the guest would share the host's.
         HostCapabilities no_netns = hostcaps;
         no_netns.net_namespaces = false;
         auto cx = compile(priv, no_netns);
-        CHECK(cx.has_value());
-        if (cx) {
-            CHECK(cx->guarantees.strength(CapId::net_isolation) != Enforcement::strong);
-            CHECK(!cx->plan.has(OpCode::loopback_up));
-        }
+        CHECK(!cx.has_value());
+        if (!cx) CHECK(cx.error().code == Errc::unsupported);
     }
 
     // -- landlock UDP port rules (abi 10, below the floor) ----------------------
@@ -564,6 +561,60 @@ int main() {
         // silently give you something weaker.
         CHECK(!c.has_value());
         CHECK(c.error().code == Errc::unsupported);
+    }
+
+    // each wall hardened names, taken away alone: refused, and by that name.
+    {
+        auto hard = [] {
+            return Policy<Draft>{}
+                .read("/usr")
+                .isolation(Isolation::hardened_process)
+                .syscall_profile(profiles::base())
+                .seal();
+        };
+        auto full = HostCapabilities::modern_linux();
+        full.cgroups = cgroup::Availability::unusable;
+        CHECK(compile(hard(), full).has_value());
+        const struct { bool HostCapabilities::*cap; const char* name; } walls[] = {
+            {&HostCapabilities::seccomp, "hardened: seccomp"},
+            {&HostCapabilities::user_namespaces, "hardened: user namespaces"},
+            {&HostCapabilities::pid_namespaces, "hardened: pid namespaces"},
+            {&HostCapabilities::net_namespaces, "hardened: network namespaces"},
+            {&HostCapabilities::mount_namespaces, "hardened: mount namespaces"},
+        };
+        for (const auto& w : walls) {
+            auto h = full;
+            h.*(w.cap) = false;
+            auto c = compile(hard(), h);
+            CHECK(!c.has_value());
+            if (!c) CHECK(std::string_view{c.error().mechanism} == w.name);
+        }
+        // a prebuilt tree stands in for the mount namespace: the spawner could mount.
+        auto harness = full;
+        harness.mount_namespaces = false;
+        CHECK(compile(Policy<Draft>{}
+                          .ro_bind("/usr", "/usr")
+                          .enter_tree()
+                          .isolation(Isolation::hardened_process)
+                          .syscall_profile(profiles::base())
+                          .seal(),
+                      harness)
+                  .has_value());
+        // a host said to delegate cgroups that then makes none: no silent fall to rlimits.
+        // only where this process really has none, or compile() makes a real one.
+        if (cgroup::probe().availability != cgroup::Availability::delegated) {
+            auto limited = [](Isolation level) {
+                return Policy<Draft>{}
+                    .read("/usr")
+                    .isolation(level)
+                    .processes(64)
+                    .syscall_profile(profiles::base())
+                    .seal();
+            };
+            const auto claims = HostCapabilities::modern_linux();
+            CHECK(!compile(limited(Isolation::hardened_process), claims).has_value());
+            CHECK(compile(limited(Isolation::process), claims).has_value());
+        }
     }
 
     // -- an empty allow-list is a policy bug, caught at compile time ------

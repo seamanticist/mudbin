@@ -215,6 +215,13 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             return std::unexpected(Error{Errc::unsupported, "hardened: seccomp", 0});
         if (!host.user_namespaces)
             return std::unexpected(Error{Errc::unsupported, "hardened: user namespaces", 0});
+        if (!host.pid_namespaces)
+            return std::unexpected(Error{Errc::unsupported, "hardened: pid namespaces", 0});
+        if (!host.net_namespaces)
+            return std::unexpected(Error{Errc::unsupported, "hardened: network namespaces", 0});
+        // a prebuilt tree is the same view, made by someone who could mount.
+        if (!host.mount_namespaces && !d.enter_tree)
+            return std::unexpected(Error{Errc::unsupported, "hardened: mount namespaces", 0});
     }
 
     auto degrade = [&](CapId c) { out.degraded.push_back(c); };
@@ -256,18 +263,12 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         && (!wants_net || d.netns_with_loopback);
     if (private_netns) unshare_flags |= kCloneNewnet;
 
-    // no netns, but the supervisor offered a proxy on the host loopback: the
-    // guest keeps the host network stack and landlock narrows it to that one
-    // port (see PolicyData::host_proxy_port).
-    const bool host_proxy_fallback = wants_net && d.netns_with_loopback
-        && !host.net_namespaces && d.host_proxy_port != 0;
     // no netns and NO network authority: landlock net can still say "no TCP,
     // no UDP" -- handle the rights and grant none. this turns "no network" on
     // a userns-less host from a refusal (or worse, the open host network) into
     // a kernel wall. ICMP ping sockets are outside landlock's net model, so
-    // the seccomp phase refuses them for both of these fallbacks.
+    // the seccomp phase refuses them here.
     const bool landlock_net_deny = !wants_net && !host.net_namespaces;
-    const bool no_netns_net_wall = host_proxy_fallback || landlock_net_deny;
 
     if (unshare_flags) b.op(OpCode::unshare, UnshareOp{unshare_flags});
 
@@ -327,11 +328,13 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     if (private_netns && wants_net)
         b.op(OpCode::loopback_up,
              LoopbackOp{d.proxy_listener ? 128u : 0u, d.proxy_port});
-    // a transparent uplink exists only in a namespace of the guest's own: never
-    // fall back to the host's network, whose loopback and LAN it would reach.
+    // a private network exists only in a namespace of the guest's own: never fall
+    // back to the host's, whose loopback and LAN it would reach.
+    if (d.netns_with_loopback && wants_net && !private_netns)
+        return std::unexpected(Error{Errc::unsupported, "a private network needs a network namespace", 0});
     if (d.redirect_net && wants_net) {
-        if (!private_netns || !d.proxy_listener)
-            return std::unexpected(Error{Errc::unsupported, "redirected network needs a network namespace", 0});
+        if (!d.proxy_listener)
+            return std::unexpected(Error{Errc::invalid_policy, "redirected network needs a listener", 0});
         b.op(OpCode::redirect_up, RedirectOp{d.redirect_ipv6 ? 1u : 0u, 0});
     }
 
@@ -347,8 +350,6 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // descriptor is the caller's policy, not a weaker kernel wall.
         report.record(CapId::net_isolation, Enforcement::strong,
                       d.redirect_net ? "netns+redirect" : "netns+loopback");
-    } else if (host_proxy_fallback) {
-        // recorded below, in the landlock phase, which is what enforces it.
     } else {
         // brokered network is only as strong as the notify supervisor, and we
         // have not built it yet. say so.
@@ -983,8 +984,10 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         if (g) {
             out.cgroup = std::move(*g);
             have_cgroup = out.cgroup.valid();
+        } else if (d.isolation == Isolation::hardened_process) {
+            return std::unexpected(g.error());
         }
-        // a failure here is not fatal: rlimits still apply and the report will
+        // otherwise a failure is not fatal: rlimits still apply and the report will
         // say `partial` rather than `strong`. but we must not pretend.
     }
 
@@ -1160,7 +1163,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                            [](const NetEndpoint& e) { return e.port != 0; });
         std::uint64_t handled_net = 0;
         const bool want_net_rules = net_by_port;
-        if (want_net_rules || no_netns_net_wall) {
+        if (want_net_rules || landlock_net_deny) {
             handled_net = kLlBindTcp | kLlConnectTcp;
             // UDP, where the kernel knows it. WITHOUT this the port
             // allowlist covers TCP only, and a guest under it still sends a
@@ -1491,21 +1494,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // the report says `partial` rather than pretending the ports were
         // enforced.
         bool net_fully_enforced = want_net_rules;
-        if (host_proxy_fallback) {
-            // exactly one route out: TCP to the supervisor's proxy port. no
-            // UDP grant at all (handled on abi 10+, so every datagram is
-            // refused -- DNS included, which is right: the proxy resolves
-            // names for the guest). on abi 4-9 UDP is not mediated, which the
-            // report says by staying `partial`.
-            b.op(OpCode::landlock_net_rule,
-                 LandlockNetRuleOp{kLlConnectTcp, d.host_proxy_port, {}});
-            const bool udp_covered = (handled_net & kLlConnectSendUdp) != 0;
-            report.record(CapId::net_isolation,
-                          udp_covered ? Enforcement::strong : Enforcement::partial,
-                          udp_covered ? "landlock net: proxy port only (tcp+udp)"
-                                      : "landlock net: proxy port only (tcp; udp unmediated)");
-            net_fully_enforced = false;   // reported here, not as per-port rules
-        } else if (landlock_net_deny) {
+        if (landlock_net_deny) {
             // handled, no grants: every TCP connect/bind (and UDP on abi 10+)
             // is refused by the kernel.
             const bool udp_covered = (handled_net & kLlConnectSendUdp) != 0;
@@ -1587,7 +1576,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             d.keep_caps.without(forbidden_caps()).bits() | d.delegate_caps.bits();
         b.op(OpCode::landlock_enforce,
              LandlockEnforceOp{handled,
-                               (net_fully_enforced || no_netns_net_wall) ? handled_net : 0,
+                               (net_fully_enforced || landlock_net_deny) ? handled_net : 0,
                                scoped, host.landlock_abi, 0, cap_allow, d.delegate_ns.bits()});
 
         // the mechanism names the per-entry form when it ran: still strong
@@ -1648,7 +1637,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // echo payload is a working exfiltration channel. inside a netns there
         // is nowhere for them to go, so nothing is lost by refusing them there
         // too, but this only adds the rule where it is load-bearing.
-        if (no_netns_net_wall) {
+        if (landlock_net_deny) {
 #if defined(__x86_64__)
             constexpr SysNr kSocketNr = 41;
 #elif defined(__aarch64__)
@@ -1709,7 +1698,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // the same ping-socket rule for 32-bit programs, which get their own
         // filter selected by audit arch. socketcall is already ENOSYS there,
         // so the direct socket call (359) is the only door.
-        if (no_netns_net_wall && compat_sys) {
+        if (landlock_net_deny && compat_sys) {
             compat_sys->deny_arg32(359 /* socket */, 2, 1 /* IPPROTO_ICMP */,
                                    SysAction::errno_, 13);
             compat_sys->deny_arg32(359 /* socket */, 2, 58 /* IPPROTO_ICMPV6 */,

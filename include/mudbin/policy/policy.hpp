@@ -49,8 +49,9 @@ inline constexpr ProcOps kProcNewNamespace{1u << 5};
 // how strong a boundary the caller is asking for. not a hint: compile() fails
 // rather than silently downgrading.
 enum class Isolation : std::uint8_t {
-    process,           // namespaces + landlock + seccomp + cgroup
-    hardened_process,  // + strict syscall profile, no new namespaces, empty net ns
+    process,           // namespaces + landlock + seccomp + cgroup, as far as the host has them
+    hardened_process,  // all of them, or compile() refuses: seccomp, the user, pid, network and
+                       // mount namespaces, and the cgroup where the host delegates one
     microvm,           // separate kernel
 };
 
@@ -168,21 +169,6 @@ struct PolicyData {
     bool redirect_net{false};
     bool redirect_ipv6{false};
 
-    // the fallback when there is NO network namespace to put the guest in.
-    //
-    // a supervisor that wanted a private netns + proxy (proxied_netns) can
-    // also run its proxy on the HOST's loopback at this port. compile() uses
-    // it only when net_namespaces is unavailable: landlock (abi 4+) then
-    // handles TCP connect and grants exactly this one port, and on abi 10+
-    // also handles UDP and grants nothing, so the guest's only route out is
-    // the supervisor's proxy, which applies the same name-based policy it
-    // would have applied through the namespace. without landlock net, the
-    // compile is refused rather than silently sharing the host network.
-    //
-    // 0 = no fallback: on a host without netns the guest shares the host
-    // network and net_isolation is reported `partial` (the old behaviour).
-    std::uint16_t host_proxy_port{0};
-
     // close every inherited descriptor above stderr before the guest runs.
     //
     // ON BY DEFAULT, and that is a deliberate difference from bubblewrap. an
@@ -271,8 +257,6 @@ struct PolicyData {
         r.proxy_port = proxy_port ? proxy_port : o.proxy_port;
         r.redirect_net = redirect_net && o.redirect_net;
         r.redirect_ipv6 = redirect_ipv6 && o.redirect_ipv6;
-        // the host-side fallback is a channel too: both must offer the same one.
-        r.host_proxy_port = host_proxy_port == o.host_proxy_port ? host_proxy_port : 0;
         // hardening: whichever side wants it, wins.
         r.close_inherited_fds = close_inherited_fds || o.close_inherited_fds;
         // capabilities are authority, so this is a real meet: a capability
@@ -623,12 +607,6 @@ class Policy<Draft> {
         data_.proxy_listener = true;
         data_.redirect_net = true;
         data_.redirect_ipv6 = ipv6;
-        return std::move(*this);
-    }
-    // see PolicyData::host_proxy_port: where the supervisor's proxy listens on
-    // the HOST loopback, for hosts that cannot give the guest a netns.
-    Policy&& host_proxy_fallback(std::uint16_t port) && {
-        data_.host_proxy_port = port;
         return std::move(*this);
     }
     // let the guest inherit the caller's open descriptors.

@@ -1,14 +1,7 @@
 // net_landlock_test -- network walls on a host with NO network namespace.
 //
-// Two promises have to survive the loss of a netns (Ubuntu 24.04's AppArmor
-// default denies the user namespace a netns needs):
-//
-//   * "no network"    -> landlock net handles TCP (and UDP on abi 10+) and
-//                        grants nothing.
-//   * "only via proxy" -> landlock grants TCP connect to the supervisor's
-//                        host-loopback proxy port and nothing else.
-//
-// and in both, ICMP ping sockets (outside landlock's net model) are refused
+// "no network" has to survive the loss of a netns: landlock net handles TCP and
+// UDP and grants nothing, and ICMP ping sockets (outside its model) are refused
 // by seccomp. Plan checks run everywhere; live connects run when this process
 // genuinely cannot create a user namespace (CI: bwrap --disable-userns).
 
@@ -139,12 +132,6 @@ int main(int argc, char** argv) {
     const int lp = listener(proxy_port);
     const int lo = listener(other_port);
 
-    auto proxied = [&](const HostCapabilities& h) {
-        auto d = base(self_dir);
-        d = std::move(d).connect("", 0).proxied_netns(3128).host_proxy_fallback(proxy_port);
-        d = std::move(d).syscall_profile(profiles::compiler_with_network());
-        return compile(std::move(d).seal(), h);
-    };
     auto offline = [&](const HostCapabilities& h) {
         auto d = base(self_dir);
         d = std::move(d).syscall_profile(profiles::compiler_with_network());
@@ -153,38 +140,18 @@ int main(int argc, char** argv) {
 
     // ---- plan: what the report claims on a modelled no-netns host ----------
     {
-        auto c = proxied(no_netns(real));
-        CHECK(c.has_value());
-        if (c) {
-            const std::string m = c->guarantees.mechanism(CapId::net_isolation);
-            CHECK(m.find("proxy port only") != std::string::npos);
-            CHECK(c->guarantees.strength(CapId::net_isolation) == Enforcement::strong);
-        }
         auto o = offline(no_netns(real));
         CHECK(o.has_value());
         if (o) {
             const std::string m = o->guarantees.mechanism(CapId::net_isolation);
             CHECK(m.find("no tcp") != std::string::npos);
         }
-        // below the abi floor compile refuses, so the proxy fallback never
-        // quietly shares the host network.
-        auto old = no_netns(real);
-        old.landlock_abi = 3;
-        CHECK(!proxied(old).has_value());
     }
 
     // ---- live, only where there genuinely is no netns ----------------------
     if (real.net_namespaces) {
         std::fprintf(stderr, "  (live attacks skipped: this host has network namespaces)\n");
     } else {
-        auto c = proxied(real);
-        CHECK(c.has_value());
-        if (c) {
-            CHECK(attack(*c, self, "tcp_proxy", proxy_port, other_port) == 42);
-            CHECK(attack(*c, self, "tcp_other", proxy_port, other_port) == 1);
-            CHECK(attack(*c, self, "udp", proxy_port, other_port) == 1);
-            CHECK(attack(*c, self, "ping", proxy_port, other_port) == 1);
-        }
         auto o = offline(real);
         CHECK(o.has_value());
         if (o) {
