@@ -3,7 +3,7 @@
 // landlock only allows, so "the folder but not this file" costs a rule per neighbour and breaks
 // ordinary work beside it. a mount hides exactly one file, but a guest under landlock cannot
 // mount. Policy::masker starts a process beside the guest that can: it takes a descriptor and
-// covers that file with an empty one nobody can read. it cannot uncover, takes no path, and its
+// covers that file (or folder) with an empty one nobody can read. it cannot uncover, takes no path, and its
 // own view is empty. see src/linux/masker.cpp for what it keeps.
 #pragma once
 

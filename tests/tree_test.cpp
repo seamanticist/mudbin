@@ -189,7 +189,7 @@ int beside(const Args& a, const std::string& tag) {
     if (::rename(made.c_str(), at("/b/moved").c_str()) != 0 || !holds(at("/b/moved"), "new")) return 42;
     if (::link(at("/ok.txt").c_str(), (to + "/ok").c_str()) != 0 || !holds(to + "/ok", "fine")) return 43;
 
-    if (!hidden(at("/late.pem"))) return 50;
+    if (!hidden(at("/late.pem")) || !hidden(at("/keys")) || !hidden(at("/keys/one"))) return 50;
     if (::link(at("/late.pem").c_str(), (to + "/x").c_str()) == 0) return 51;
     if (::rename(at("/late.pem").c_str(), (to + "/x").c_str()) == 0) return 52;
     if (::renameat2(AT_FDCWD, at("/late.pem").c_str(), AT_FDCWD, at("/ok.txt").c_str(), RENAME_EXCHANGE) == 0) return 53;
@@ -232,6 +232,8 @@ int late_secrets(const Args& a, const char* self, const HostCapabilities& host) 
 
     put(a.ws + "/late.pem", "late");
     put(a.ws + "/a/key", "deep");
+    ::mkdir((a.ws + "/keys").c_str(), 0700);
+    put(a.ws + "/keys/one", "deep");
     ::fcntl(kMaskerFd, F_SETFD, FD_CLOEXEC);
     Masker masker{OwnedFd{kMaskerFd}};
     const auto in_tree = [&](const char* n) {
@@ -245,12 +247,11 @@ int late_secrets(const Args& a, const char* self, const HostCapabilities& host) 
 
     // what a harness that was taken over might ask for: refused, and the masker goes on.
     if (mask(OwnedFd{::open((a.ws + "/ok.txt").c_str(), O_PATH | O_CLOEXEC)})) return 60;   // the session's own view
-    if (mask(in_tree("/b"))) return 61;                                                    // a folder
     // and what it might do to the masker itself: pid 2, the first process pid 1 starts.
     if (::open("/proc/2/mem", O_RDWR | O_CLOEXEC) >= 0 || ::open("/proc/2/ns/mnt", O_RDONLY | O_CLOEXEC) >= 0) return 62;
     if (::access("/proc/2/fd/3", F_OK) == 0) return 63;
 
-    if (!mask(in_tree("/late.pem")) || !mask(in_tree("/a/key"))) return 64;
+    if (!mask(in_tree("/late.pem")) || !mask(in_tree("/a/key")) || !mask(in_tree("/keys"))) return 64;
     if (::write(go[1], "x", 1) != 1) return 26;
     if (const int r = code_of(early)) return r;                                          // running since before
     if (const int r = code_of(start_late(a, self, *plan, "later", -1, -1))) return r;

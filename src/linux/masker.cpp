@@ -31,7 +31,7 @@ namespace {
 
 constexpr long kOpenTree = 428, kMoveMount = 429, kFsopen = 430, kFsconfig = 431, kFsmount = 432,
                kMountSetattr = 442;
-constexpr const char* kMask = "/mask";
+constexpr const char *kMask = "/mask", *kFolderMask = "/folder";
 constexpr int kAnswerMs = 10'000;   // two syscalls of work: past this it is stuck
 
 #if defined(__x86_64__)
@@ -56,7 +56,7 @@ struct msghdr one_fd_message(struct iovec& byte, OneFd& control) {
     return m;
 }
 
-// an empty view of our own: one unreadable file on a read-only tmpfs. 0 or an errno.
+// an empty view of our own: an unreadable file and folder on a read-only tmpfs. 0 or an errno.
 int enter_empty_view() {
     constexpr long kCloexec = 1, kNamespace = 2;   // FSOPEN_/FSMOUNT_CLOEXEC, FSMOUNT_NAMESPACE
     constexpr long kCreate = 6;                    // FSCONFIG_CMD_CREATE
@@ -69,6 +69,8 @@ int enter_empty_view() {
     if (file < 0) return errno;
     const long epoch[4] = {0, 0, 0, 0};
     if (::syscall(SYS_utimensat, file, nullptr, epoch, 0) < 0) return errno;
+    if (::syscall(SYS_mkdirat, AT_FDCWD, kFolderMask, 0) < 0 ||
+        ::syscall(SYS_utimensat, AT_FDCWD, kFolderMask, epoch, 0) < 0) return errno;
     if (::close(static_cast<int>(file)) < 0) return errno;
     // rdonly, nosuid, nodev, noexec: each copy of the mask inherits them.
     const struct { std::uint64_t set, clear, propagation, userns_fd; } attr{0xf, 0, 0, 0};
@@ -113,14 +115,19 @@ int confine() {
     return allow_six_calls();
 }
 
-int cover(int target) {
+int cover_with(const char* with, int target) {
     constexpr long kClone = 1;                       // OPEN_TREE_CLONE
     constexpr long kEmptyFrom = 0x4, kEmptyTo = 0x40;   // MOVE_MOUNT_[FT]_EMPTY_PATH
-    const long mask = ::syscall(kOpenTree, AT_FDCWD, kMask, kClone | O_CLOEXEC);
+    const long mask = ::syscall(kOpenTree, AT_FDCWD, with, kClone | O_CLOEXEC);
     if (mask < 0) return errno;
     const int e = ::syscall(kMoveMount, mask, "", target, "", kEmptyFrom | kEmptyTo) < 0 ? errno : 0;
     ::syscall(SYS_close, mask);
     return e;
+}
+
+int cover(int target) {
+    const int e = cover_with(kMask, target);
+    return e == ENOTDIR ? cover_with(kFolderMask, target) : e;   // a file over a folder
 }
 
 // one request. false: the other end is gone.
