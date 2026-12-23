@@ -761,6 +761,10 @@ int main() {
                 return false;
             });
         CHECK((keep == std::optional<std::uint64_t>{0}));
+        // a carried capability passes the Landlock layer; a forbidden one never does.
+        const auto reads = Caps::of(cap_num::dac_read_search).bits();
+        CHECK((cap_allow(base().carry_cap(cap_num::dac_read_search).carry_cap(cap_num::sys_admin).seal()) ==
+               std::optional<std::uint64_t>{reads}));
     }
 
     // -- setup_needs: what a plan's setup asks of a Landlocked spawner -------

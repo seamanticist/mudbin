@@ -182,6 +182,9 @@ struct PolicyData {
     // because flatpak occasionally needs CAP_NET_BIND_SERVICE and similar.
     Caps keep_caps{Caps::nothing()};
 
+    // capabilities the guest's program starts with. see Policy::carry_cap.
+    Caps carried_caps{Caps::nothing()};
+
     // what the guest may hand to sandboxes it creates itself (a harness that
     // spawns mudbin commands): the namespace types and capabilities its Landlock
     // layer allows. never the bounding set: these exist only in a userns it makes.
@@ -263,6 +266,7 @@ struct PolicyData {
         // capabilities are authority, so this is a real meet: a capability
         // survives only if BOTH sides kept it.
         r.keep_caps = keep_caps.meet(o.keep_caps);
+        r.carried_caps = carried_caps.meet(o.carried_caps);
         r.delegate_ns = delegate_ns.meet(o.delegate_ns);
         r.delegate_caps = delegate_caps.meet(o.delegate_caps);
         r.uid = uid;
@@ -281,7 +285,8 @@ struct PolicyData {
                syscalls.subsumes(o.syscalls) &&
                (!o.syscalls_i386 || (syscalls_i386 && syscalls_i386->subsumes(*o.syscalls_i386))) &&
                proc.subsumes(o.proc) &&
-               keep_caps.subsumes(o.keep_caps) && delegate_ns.subsumes(o.delegate_ns) &&
+               keep_caps.subsumes(o.keep_caps) && carried_caps.subsumes(o.carried_caps) &&
+               delegate_ns.subsumes(o.delegate_ns) &&
                delegate_caps.subsumes(o.delegate_caps) && isolation <= o.isolation;
     }
 
@@ -639,6 +644,16 @@ class Policy<Draft> {
     }
     Policy&& drop_all_caps() && {
         data_.keep_caps = Caps::nothing();
+        return std::move(*this);
+    }
+
+    // the guest's program holds this capability when it starts, through the ambient set: keep_cap
+    // alone gives nothing to a program that is neither root nor has file capabilities. it counts
+    // in the guest's own user namespace, so for files only over those of ids mapped there. the
+    // guest should clear its ambient set, or everything it runs starts with it too.
+    // forbidden_caps() are masked out.
+    Policy&& carry_cap(int cap) && {
+        data_.carried_caps = Caps{data_.carried_caps.unsafe_join(Caps::of(cap))};
         return std::move(*this);
     }
 

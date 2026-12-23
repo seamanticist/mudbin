@@ -142,7 +142,8 @@ int confine_harness(const Args& a, const SetupNeeds& needs) {
               rule(::open("/dev/null", O_PATH | O_CLOEXEC), kFile) &&
               rule(::openat(kTreeFd, "dev", O_PATH | O_CLOEXEC), kFile | kRead);
     struct Perm { std::uint64_t perms, allowed, quiet; };
-    const Perm ns{1, needs.namespaces.bits(), 0}, caps{2, needs.caps.bits(), 0};
+    const Perm ns{1, needs.namespaces.bits(), 0}, 
+        caps{2, needs.caps.bits() | Caps::of(cap_num::dac_read_search).bits(), 0};
     ok = ok && (ns.allowed == 0 || ::syscall(445, fd, 3, &ns, 0) == 0) &&
          (caps.allowed == 0 || ::syscall(445, fd, 4, &caps, 0) == 0);
     const long r = ok ? ::syscall(446, fd, 1u << 4 /* NO_NEW_PRIVS */) : -1;
@@ -218,6 +219,25 @@ int code_of(int pid) {
     return pid > 0 && ::waitpid(pid, &st, 0) == pid && WIFEXITED(st) ? WEXITSTATUS(st) : 25;
 }
 
+// A folder of the user's with mode 0: closed to commands, not to a harness that carries
+// CAP_DAC_READ_SEARCH. So its secret is hidden before anyone opens it. 0, or a code.
+int closed_folder(const Args& a, const char* self, const Compiled& plan, Masker& masker) {
+    const std::string dir = a.ws + "/closed", key = dir + "/key", in_tree = key.substr(1);
+    ::mkdir(dir.c_str(), 0700);
+    put(key, "deep");
+    ::chmod(dir.c_str(), 0);
+    const OwnedFd fd{::openat(kTreeFd, in_tree.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC)};
+    if (!fd.valid()) return 80;
+    if (!masker.mask(fd.borrow()).has_value()) return 81;
+    return code_of(start_late(a, self, plan, "opens", -1, -1));
+}
+int opens(const Args& a) {
+    const std::string dir = a.ws + "/closed";
+    if (::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) >= 0) return 82;   // no capability of its own
+    if (::chmod(dir.c_str(), 0700) != 0) return 83;
+    return hidden(dir + "/key") ? 0 : 84;
+}
+
 // The harness's side: 0, or the code of what went wrong.
 int late_secrets(const Args& a, const char* self, const HostCapabilities& host) {
     put(a.ws + "/ok.txt", "fine");
@@ -256,6 +276,8 @@ int late_secrets(const Args& a, const char* self, const HostCapabilities& host) 
     if (::write(go[1], "x", 1) != 1) return 26;
     if (const int r = code_of(early)) return r;                                          // running since before
     if (const int r = code_of(start_late(a, self, *plan, "later", -1, -1))) return r;
+
+    if (const int r = closed_folder(a, self, *plan, masker)) return r;
 
     // the harness's own view is not covered, so it can rename and remove for a command. through
     // the tree's descriptor the read-only pin holds, and the mask follows the file.
@@ -327,6 +349,7 @@ int main(int argc, char** argv) {
         return beside({argv[2], argv[3]}, "early");
     }
     if (argc >= 4 && std::strcmp(argv[1], "later") == 0) return beside({argv[2], argv[3]}, "later");
+    if (argc >= 4 && std::strcmp(argv[1], "opens") == 0) return opens({argv[2], argv[3]});
     if (argc >= 4 && std::strcmp(argv[1], "harness") == 0) return harness({argv[2], argv[3]}, argv[0]);
 
     const auto host = probe_host();
@@ -368,6 +391,7 @@ int main(int argc, char** argv) {
                        .bind_try(a.ws + "/pin.txt", a.ws + "/pin.txt", /*ro=*/true)
                        .command_tree(tree(a).seal(), kHandedTree)
                        .masker(kMaskerFd)
+                       .carry_cap(cap_num::dac_read_search)
                        .delegate(needs.namespaces, needs.caps)
                        .syscall_profile(SyscallPolicy::everything())   // as jibe's: Landlock is the harness's wall
                        .seal();
@@ -382,7 +406,7 @@ int main(int argc, char** argv) {
             int st = 0;
             ::waitpid(sp->pid, &st, 0);
             const int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty, 4x: work beside a late secret, 5x: the secret, 6x: the masker)\n", code);
+            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty, 4x: work beside a late secret, 5x: the secret, 6x: the masker, 8x: a closed folder)\n", code);
             CHECK(code == 0);
             // the command's /tmp file landed in the session's /tmp.
             CHECK(::access((sess_tmp + "/from_command").c_str(), F_OK) == 0);

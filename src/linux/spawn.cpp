@@ -102,6 +102,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "die_with_parent",
         "drop_caps",
         "drop_caps: capget",
+        "drop_caps: carry",
         "dup2",
         "enter_tree: no tree fd",
         "enter_tree: open_tree",

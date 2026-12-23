@@ -502,7 +502,8 @@ struct LandlockEnforceOp {
     std::uint64_t ns_allow;
 };
 struct DropCapsOp {
-    std::uint64_t keep;  // bounding-set bits to retain; normally 0
+    std::uint64_t keep;     // bounding-set bits to retain; normally 0
+    std::uint64_t carried;  // ambient bits the program starts with; normally 0
 };
 struct NoNewPrivsOp {
     std::uint64_t _reserved;

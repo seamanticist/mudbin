@@ -1123,8 +1123,9 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // even if a caller managed to ask, because a sandbox holding
         // CAP_SYS_ADMIN is not a sandbox.
         Caps keep = d.keep_caps.without(forbidden_caps());
-        b.op(OpCode::drop_caps, DropCapsOp{keep.bits()});
-        if (keep.is_nothing()) {
+        const Caps carried = d.carried_caps.without(forbidden_caps());
+        b.op(OpCode::drop_caps, DropCapsOp{keep.bits(), carried.bits()});
+        if (keep.is_nothing() && carried.is_nothing()) {
             report.record(CapId::privilege_drop, Enforcement::strong,
                           "no_new_privs+empty bounding set");
         } else {
@@ -1573,7 +1574,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         // abi 12: the guest may create or enter no namespace and use no
         // capability beyond what the policy keeps or delegates, whatever a userns hands it.
         const std::uint64_t cap_allow =
-            d.keep_caps.without(forbidden_caps()).bits() | d.delegate_caps.bits();
+            d.keep_caps.without(forbidden_caps()).bits() | d.carried_caps.without(forbidden_caps()).bits() |
+            d.delegate_caps.bits();
         b.op(OpCode::landlock_enforce,
              LandlockEnforceOp{handled,
                                (net_fully_enforced || landlock_net_deny) ? handled_net : 0,

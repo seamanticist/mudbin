@@ -1861,6 +1861,15 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 struct { std::uint32_t eff, perm, inh; } caps[2]{};
                 if (sys(SYS_capget, reinterpret_cast<long>(&hdr), reinterpret_cast<long>(caps)) < 0)
                     return die(Errc::permission_denied, "drop_caps: capget", errno);
+                if (op.carried != 0) {
+                    caps[0].inh |= static_cast<std::uint32_t>(op.carried);
+                    caps[1].inh |= static_cast<std::uint32_t>(op.carried >> 32);
+                    if (sys(SYS_capset, reinterpret_cast<long>(&hdr), reinterpret_cast<long>(caps)) < 0)
+                        return die(Errc::permission_denied, "drop_caps: carry", errno);
+                    for (int cap = 0; cap <= 63; ++cap)
+                        if ((op.carried & (1ull << cap)) && ::prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap, 0, 0) < 0)
+                            return die(Errc::permission_denied, "drop_caps: carry", errno);
+                }
                 if (!(caps[0].eff & (1u << 8 /* CAP_SETPCAP */))) return true;
                 for (int cap = 0; cap <= 63; ++cap) {
                     if (op.keep & (1ull << cap)) continue;
