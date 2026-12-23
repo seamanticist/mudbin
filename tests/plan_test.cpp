@@ -600,21 +600,6 @@ int main() {
                           .seal(),
                       harness)
                   .has_value());
-        // a host said to delegate cgroups that then makes none: no silent fall to rlimits.
-        // only where this process really has none, or compile() makes a real one.
-        if (cgroup::probe().availability != cgroup::Availability::delegated) {
-            auto limited = [](Isolation level) {
-                return Policy<Draft>{}
-                    .read("/usr")
-                    .isolation(level)
-                    .processes(64)
-                    .syscall_profile(profiles::base())
-                    .seal();
-            };
-            const auto claims = HostCapabilities::modern_linux();
-            CHECK(!compile(limited(Isolation::hardened_process), claims).has_value());
-            CHECK(compile(limited(Isolation::process), claims).has_value());
-        }
     }
 
     // -- an empty allow-list is a policy bug, caught at compile time ------

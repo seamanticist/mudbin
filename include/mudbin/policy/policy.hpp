@@ -50,8 +50,8 @@ inline constexpr ProcOps kProcNewNamespace{1u << 5};
 // rather than silently downgrading.
 enum class Isolation : std::uint8_t {
     process,           // namespaces + landlock + seccomp + cgroup, as far as the host has them
-    hardened_process,  // all of them, or compile() refuses: seccomp, the user, pid, network and
-                       // mount namespaces, and the cgroup where the host delegates one
+    hardened_process,  // compile() refuses without seccomp or the user, pid, network and mount
+                       // namespaces. limits may still fall to rlimits: see Compiled::cgroup
     microvm,           // separate kernel
 };
 

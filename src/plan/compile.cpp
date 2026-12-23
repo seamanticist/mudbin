@@ -984,10 +984,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         if (g) {
             out.cgroup = std::move(*g);
             have_cgroup = out.cgroup.valid();
-        } else if (d.isolation == Isolation::hardened_process) {
-            return std::unexpected(g.error());
         }
-        // otherwise a failure is not fatal: rlimits still apply and the report will
+        // a failure here is not fatal: rlimits still apply and the report will
         // say `partial` rather than `strong`. but we must not pretend.
     }
 
