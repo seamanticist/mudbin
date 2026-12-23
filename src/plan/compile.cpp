@@ -1390,7 +1390,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             //     kernel only refuses a move that gains access for the MOVER:
             //     a command could make a folder it cannot read, let a later
             //     command be granted that folder, and move the secret in for
-            //     it (tree_test, code 40). mv copies instead when refused.
+            //     it (tree_test, code 40). mv then copies, which works only for a
+            //     file the command can read, so not one it just made here.
             // a same-directory rename keeps the inode, and rules attach to
             // inodes, so the new name is just as unreadable.
             //
