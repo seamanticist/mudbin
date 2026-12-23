@@ -247,9 +247,10 @@ int late_secrets(const Args& a, const char* self, const HostCapabilities& host) 
 
     // what a harness that was taken over might ask for: refused, and the masker goes on.
     if (mask(OwnedFd{::open((a.ws + "/ok.txt").c_str(), O_PATH | O_CLOEXEC)})) return 60;   // the session's own view
-    // and what it might do to the masker itself: pid 2, the first process pid 1 starts.
-    if (::open("/proc/2/mem", O_RDWR | O_CLOEXEC) >= 0 || ::open("/proc/2/ns/mnt", O_RDONLY | O_CLOEXEC) >= 0) return 62;
-    if (::access("/proc/2/fd/3", F_OK) == 0) return 63;
+    // and what it might do to the masker itself: pid 3, started after us.
+    if (::getpid() != 2) return 62;
+    if (::open("/proc/3/mem", O_RDWR | O_CLOEXEC) >= 0 || ::open("/proc/3/ns/mnt", O_RDONLY | O_CLOEXEC) >= 0) return 62;
+    if (::access("/proc/3/fd/3", F_OK) == 0) return 63;
 
     if (!mask(in_tree("/late.pem")) || !mask(in_tree("/a/key")) || !mask(in_tree("/keys"))) return 64;
     if (::write(go[1], "x", 1) != 1) return 26;
@@ -265,7 +266,7 @@ int late_secrets(const Args& a, const char* self, const HostCapabilities& host) 
     if (::faccessat(kTreeFd, rel("/b/named").c_str(), R_OK, 0) == 0) return 68;
     if (::unlinkat(kTreeFd, rel("/b/named").c_str(), 0) != 0 || ::access((a.ws + "/b/named").c_str(), F_OK) == 0) return 69;
 
-    if (::kill(2, SIGKILL) == 0) return 70;
+    if (::kill(3, SIGKILL) == 0 || errno != EPERM) return 70;   // EPERM: it is there
 
     // a masker that is gone never looks like one that said yes, now or later.
     int pair[2];

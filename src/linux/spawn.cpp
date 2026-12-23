@@ -534,38 +534,6 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                 auto* p = reinterpret_cast<volatile char*>(arg_start);
                 for (std::uintptr_t k = 0; k < arg_end - arg_start; ++k) p[k] = 0;
             };
-            // the masker, a process of its own: pid 1 has every capability and no filter. it
-            // says when it is confined, and only then is there a guest.
-            if (plan.masker_fd() >= 0) {
-                int pair[2] = {-1, -1}, said = 0;
-                pid_t masker = -1;
-                bool up = ::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0;
-                if (up) masker = static_cast<pid_t>(::syscall(SYS_clone3, &fa, sizeof fa));
-                if (masker == 0) {
-                    close_inherited(pair[1]);
-                    blank_argv();
-                    detail::run_masker(pair[1]);
-                }
-                up = up && masker > 0;
-                if (!up) said = errno;
-                if (up) {
-                    ::close(pair[1]);
-                    ssize_t n;
-                    do n = ::read(pair[0], &said, sizeof said);
-                    while (n < 0 && errno == EINTR);
-                    if (n != static_cast<ssize_t>(sizeof said)) said = EPIPE;
-                }
-                if (said != 0) {
-                    f.stage = 0;
-                    f.sys_errno = said;
-                    for (int k = 0; k < 13; ++k) f.mech[k] = "masker: start"[k];
-                    ssize_t ig = ::write(report[1], &f, sizeof f);
-                    (void)ig;
-                    ::_exit(kExitPlanFailed);
-                }
-                afds.masker = pair[0];
-                afds.preserved[kMaxPreservedFds - 1] = static_cast<std::uint32_t>(pair[0]);
-            }
             // `inner` is the first process in the namespace, so it is pid 1.
             // pid 1 ignores every signal it has no handler for, including
             // SIGKILL from inside the namespace, so a guest running here could
@@ -581,6 +549,17 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
             // and SIGKILL) reach pid 1, and when pid 1 dies the kernel kills
             // everything else in the namespace, so stop/timeout still work.
             if (!plan.guest_is_pid_1()) {
+                // the masker is a process of its own: pid 1 has every capability and no filter.
+                // the guest is forked first, so it is pid 2 in every sandbox, and waits below.
+                int pair[2] = {-1, -1};
+                if (plan.masker_fd() >= 0 && ::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
+                    f.stage = 0;
+                    f.sys_errno = errno;
+                    for (int k = 0; k < 13; ++k) f.mech[k] = "masker: start"[k];
+                    ssize_t ig = ::write(report[1], &f, sizeof f);
+                    (void)ig;
+                    ::_exit(kExitPlanFailed);
+                }
                 pid_t guest = static_cast<pid_t>(::syscall(SYS_clone3, &fa, sizeof fa));
                 if (guest < 0) {
                     f.stage = 0;
@@ -591,6 +570,12 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                     ::_exit(kExitPlanFailed);
                 }
                 if (guest > 0) {
+                    // a fork that fails closes both ends below, which the guest reads as an end.
+                    if (pair[1] >= 0 && ::syscall(SYS_clone3, &fa, sizeof fa) == 0) {
+                        close_inherited(pair[1]);
+                        blank_argv();
+                        detail::run_masker(pair[1]);
+                    }
                     ::close(report[1]);
                     close_inherited(shepherd_keep_fd);
                     // blank the argv we inherited, so /proc/1/cmdline inside the
@@ -632,6 +617,25 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                         if (forwarded(sig, info.si_code == SI_KERNEL))
                             ::syscall(SYS_kill, guest, sig);
                     }
+                }
+                // nothing of the guest's runs before its masker says it is confined.
+                if (pair[0] >= 0) {
+                    ::close(pair[1]);
+                    int said = 0;
+                    ssize_t n;
+                    do n = ::read(pair[0], &said, sizeof said);
+                    while (n < 0 && errno == EINTR);
+                    if (n != static_cast<ssize_t>(sizeof said)) said = EPIPE;
+                    if (said != 0) {
+                        f.stage = 0;
+                        f.sys_errno = said;
+                        for (int k = 0; k < 13; ++k) f.mech[k] = "masker: start"[k];
+                        ssize_t ig = ::write(report[1], &f, sizeof f);
+                        (void)ig;
+                        ::_exit(kExitPlanFailed);
+                    }
+                    afds.masker = pair[0];
+                    afds.preserved[kMaxPreservedFds - 1] = static_cast<std::uint32_t>(pair[0]);
                 }
             }
             // grandchild: finish the plan.
