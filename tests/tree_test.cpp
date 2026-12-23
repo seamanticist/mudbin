@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #if defined(__linux__)
 #include <fcntl.h>
@@ -147,6 +148,111 @@ int confine_harness(const Args& a, const SetupNeeds& needs) {
     return r < 0 ? (e ? e : EINVAL) : 0;
 }
 
+bool holds(const std::string& path, std::string_view text) {
+    char buf[16]{};
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const ssize_t n = ::read(fd, buf, sizeof buf);
+    ::close(fd);
+    return n > 0 && std::string_view{buf, static_cast<std::size_t>(n)}.starts_with(text);
+}
+void put(const std::string& path, const char* text) {
+    const int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0) { (void)!::write(fd, text, std::strlen(text)); ::close(fd); }
+}
+
+// Two commands against the secrets that appeared after the tree was built (late.pem, a/key).
+// Pipes carry the turns: kIn is waited on, kOut says "done".
+constexpr int kIn = 8, kOut = 9;
+void wait_turn() { char c; (void)!::read(kIn, &c, 1); }
+void end_turn() { (void)!::write(kOut, "x", 1); }
+
+// A command that stays: it makes a folder, waits until a later command runs, then tries to move
+// the secrets into it. The later command was given that folder to read; this one was not.
+int hide(const Args& a) {
+    ::mkdir((a.ws + "/d").c_str(), 0700);
+    end_turn();
+    wait_turn();
+    const bool moved = ::rename((a.ws + "/late.pem").c_str(), (a.ws + "/d/late.pem").c_str()) == 0 ||
+                       ::link((a.ws + "/late.pem").c_str(), (a.ws + "/d/late.pem").c_str()) == 0;
+    const bool dir = ::rename((a.ws + "/a").c_str(), (a.ws + "/d/a").c_str()) == 0;
+    end_turn();
+    return moved || dir ? 1 : 0;
+}
+int peek(const Args& a) {
+    end_turn();
+    wait_turn();
+    return holds(a.ws + "/d/late.pem", "late") ? 40 : holds(a.ws + "/d/a/key", "deep") ? 41 : 0;
+}
+// A command that swaps names while another is being started.
+int swap(const Args& a) {
+    const auto exchange = [&](const char* x, const char* y) {
+        return ::renameat2(AT_FDCWD, (a.ws + x).c_str(), AT_FDCWD, (a.ws + y).c_str(), RENAME_EXCHANGE) == 0;
+    };
+    return exchange("/late.pem", "/notes.txt") && exchange("/a", "/b") ? 0 : 1;
+}
+int swapped(const Args& a) {
+    if (holds(a.ws + "/notes.txt", "late") || holds(a.ws + "/late.pem", "late")) return 42;
+    if (holds(a.ws + "/b/key", "deep") || holds(a.ws + "/a/key", "deep")) return 43;
+    return holds(a.ws + "/ok.txt", "fine") ? 0 : 44;   // ordinary files still read
+}
+
+// The harness's side: 0, or the code of the attack that worked.
+int late_attacks(const Args& a, const char* self, const HostCapabilities& host) {
+    put(a.ws + "/notes.txt", "notes");
+    put(a.ws + "/ok.txt", "fine");
+    for (const char* d : {"/a", "/b"}) ::mkdir((a.ws + d).c_str(), 0700);
+    put(a.ws + "/a/key", "deep");
+    put(a.ws + "/b/key", "plain");
+    std::vector<FileId> withheld;   // both secrets and the folders above them
+    for (const char* n : {"/late.pem", "/a/key", "/a", ""}) {
+        struct stat st{};
+        if (::lstat((a.ws + n).c_str(), &st) != 0) return 26;
+        withheld.push_back({st.st_dev, st.st_ino});
+    }
+    const auto plan = [&] {
+        auto d = tree(a).enter_tree();
+        for (const char* n : {"/late.pem", "/a/key"}) d = std::move(d).mask(a.ws + n).deny(a.ws + n);
+        d = std::move(d).withhold(withheld);
+        return compile(std::move(d).seal(), host);
+    };
+    const auto start = [&](const Compiled& c, const char* mode, int in, int out) -> pid_t {
+        const char* argv[] = {self, mode, a.ws.c_str(), a.self_dir.c_str(), nullptr};
+        Command cmd{self, argv, nullptr};
+        cmd.tree_fd = kTreeFd;
+        if (in >= 0) {
+            cmd.fds[0] = {in, kIn};
+            cmd.fds[1] = {out, kOut};
+            cmd.fd_count = 2;
+        }
+        auto sp = spawn(c.plan, cmd);
+        return sp ? sp->pid : -1;
+    };
+    const auto code = [](pid_t pid) {
+        int st = 0;
+        return pid > 0 && ::waitpid(pid, &st, 0) == pid && WIFEXITED(st) ? WEXITSTATUS(st) : 25;
+    };
+
+    int up[2], to_hide[2], to_peek[2];
+    if (::pipe2(up, O_CLOEXEC) || ::pipe2(to_hide, O_CLOEXEC) || ::pipe2(to_peek, O_CLOEXEC)) return 26;
+    const auto first = plan();
+    if (!first) return 27;
+    // `hide` says it is ready on to_peek; the harness takes that turn before it compiles the second.
+    const pid_t hider = start(*first, "hide", to_hide[0], to_peek[1]);
+    char c;
+    if (::read(to_peek[0], &c, 1) != 1) return 28;
+    const auto second = plan();
+    if (!second) return 27;
+    const int saw = code(start(*second, "peek", to_peek[0], to_hide[1]));
+    (void)code(hider);
+    if (saw != 0) return saw;
+
+    const auto victim = plan();   // the names as they are now...
+    if (!victim) return 27;
+    if (code(start(*victim, "swap", -1, -1)) != 0) return 29;
+    return code(start(*victim, "swapped", -1, -1));   // ...opened after the swap
+}
+
 // The session's guest: confine, then run the command in the tree.
 int harness(const Args& a, const char* self) {
     struct stat st{};
@@ -180,7 +286,8 @@ int harness(const Args& a, const char* self) {
     }
     int ws = 0;
     ::waitpid(sp->pid, &ws, 0);
-    return WIFEXITED(ws) ? WEXITSTATUS(ws) : 24;
+    const int seen = WIFEXITED(ws) ? WEXITSTATUS(ws) : 24;
+    return seen != 0 ? seen : late_attacks(a, self, host);
 }
 
 }  // namespace
@@ -189,6 +296,10 @@ int harness(const Args& a, const char* self) {
 int main(int argc, char** argv) {
 #if defined(__linux__)
     if (argc >= 4 && std::strcmp(argv[1], "view") == 0) return view({argv[2], argv[3]});
+    if (argc >= 4 && std::strcmp(argv[1], "hide") == 0) return hide({argv[2], argv[3]});
+    if (argc >= 4 && std::strcmp(argv[1], "peek") == 0) return peek({argv[2], argv[3]});
+    if (argc >= 4 && std::strcmp(argv[1], "swap") == 0) return swap({argv[2], argv[3]});
+    if (argc >= 4 && std::strcmp(argv[1], "swapped") == 0) return swapped({argv[2], argv[3]});
     if (argc >= 4 && std::strcmp(argv[1], "harness") == 0) return harness({argv[2], argv[3]}, argv[0]);
 
     const auto host = probe_host();
@@ -243,7 +354,7 @@ int main(int argc, char** argv) {
             int st = 0;
             ::waitpid(sp->pid, &st, 0);
             const int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty)\n", code);
+            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty, 4x: a late secret read)\n", code);
             CHECK(code == 0);
             // the command's /tmp file landed in the session's /tmp.
             CHECK(::access((sess_tmp + "/from_command").c_str(), F_OK) == 0);

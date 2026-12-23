@@ -11,11 +11,13 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "mudbin/core/error.hpp"
+#include "mudbin/core/file_id.hpp"
 #include "mudbin/core/lattice.hpp"
 #include "mudbin/policy/caps.hpp"
 #include "mudbin/policy/filesystem.hpp"
@@ -96,6 +98,10 @@ struct PolicyData {
 
     std::string hostname{"sandbox"};
     std::string workdir{"/"};
+
+    // files (or folders above them) no landlock rule may make readable, whatever path it was
+    // written for. see Policy::withhold.
+    std::vector<FileId> withheld;
 
     // setsid() before exec, so the guest gets its own session and cannot reach
     // the host's controlling terminal via TIOCSTI keystroke injection -- a real
@@ -241,6 +247,9 @@ struct PolicyData {
                 if (a.key == b.key && a.value == b.value) r.env.push_back(a);
         r.hostname = hostname;
         r.workdir = workdir;
+        // a protection: both sides' files stay withheld.
+        r.withheld = withheld;
+        r.withheld.insert(r.withheld.end(), o.withheld.begin(), o.withheld.end());
         // both are hardening, so the meet takes whichever side asked for them:
         // composing policies must not be able to turn a protection off.
         r.new_session = new_session || o.new_session;
@@ -348,6 +357,14 @@ class Policy<Draft> {
     // punch a hole inside an already-granted subtree.
     Policy&& deny(std::string_view p) && {
         data_.fs.deny(p);
+        return std::move(*this);
+    }
+
+    // the identity half of deny(), for a denied file other processes can rename: a rule that
+    // would let the guest read `ids` is left out, even if it was meant for another file. give the
+    // file and every folder on the way to it; deny() keeps them from being moved elsewhere.
+    Policy&& withhold(std::span<const FileId> ids) && {
+        data_.withheld.insert(data_.withheld.end(), ids.begin(), ids.end());
         return std::move(*this);
     }
 

@@ -553,8 +553,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                         // a bind mount DOES NOT APPLY ITS FLAGS -- the kernel
                         // ignores MS_RDONLY and friends on the initial bind -- and a
                         // plain remount only affects the top mount. so every bind
-                        // gets a recursive remount that walks mountinfo and ORs the
-                        // flags onto each submount's existing ones.
+                        // gets a recursive mount_setattr, which adds the flags to
+                        // each submount's existing ones.
                         //
                         // without this, `--ro-bind /home /home` on a machine where
                         // /home/x is its own mount leaves /home/x writable. that is
@@ -1386,13 +1386,13 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             // every entry NOT on a chain gets its own rule with the rights it
             // had.
             //
-            // why this does not let the guest MOVE the secret out from under
-            // the mask: renaming into another directory is a reparent, and with
-            // REFER handled (abi 2+) the kernel refuses any reparent that would
-            // give the file more access at the destination than it had; with
-            // abi 1 it refuses every reparent. a same-directory rename keeps
-            // the inode, and rules attach to inodes, so the new name is just as
-            // unreadable.
+            //   * moving entries to another directory (REFER) goes too. the
+            //     kernel only refuses a move that gains access for the MOVER:
+            //     a command could make a folder it cannot read, let a later
+            //     command be granted that folder, and move the secret in for
+            //     it (tree_test, code 40). mv copies instead when refused.
+            // a same-directory rename keeps the inode, and rules attach to
+            // inodes, so the new name is just as unreadable.
             //
             // this is a real limit of landlock (no negative rules, rights
             // inherit to new entries), not a shortcut. measured cost: in ONE
@@ -1416,7 +1416,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 // reduced to read-file (see `strip_for` there). never more: a
                 // chain dir keeps everything that is safe, so ordinary work in
                 // it goes on.
-                const std::uint64_t own = rights_at(dir) & ~chain_strip[dir];
+                const std::uint64_t own = rights_at(dir) & ~chain_strip[dir] & ~kLlRefer;
                 if (own) expanded.push_back({dir, own, OpCode::landlock_rule});
                 for (const auto& name : *entries) {
                     const std::string child = dir == "/" ? "/" + name : dir + "/" + name;
@@ -1449,6 +1449,13 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         for (const auto& e : expanded) replaced_paths.insert(e.path);
         auto replaced = [&](const std::string& p) { return replaced_paths.contains(p); };
 
+        if (!d.withheld.empty()) {
+            auto ids = d.withheld;
+            std::ranges::sort(ids);
+            ids.erase(std::ranges::unique(ids).begin(), ids.end());
+            b.op(OpCode::landlock_withhold,
+                 LandlockWithholdOp{b.intern_blob(std::as_bytes(std::span{ids})), static_cast<std::uint32_t>(ids.size()), 0});
+        }
         for (const auto& g : effective.grants()) {
             if (replaced(g.path)) continue;
             // a rule may only allow what the ruleset handles. masking here
@@ -1829,6 +1836,7 @@ SetupNeeds setup_needs(const Plan& plan) {
             case OpCode::set_rlimit:
             case OpCode::landlock_rule:
             case OpCode::landlock_rule_nofollow:
+            case OpCode::landlock_withhold:
             case OpCode::landlock_tree_rule:
             case OpCode::landlock_net_rule:
             case OpCode::landlock_enforce:

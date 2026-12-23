@@ -33,6 +33,7 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <type_traits>
 #include <utility>
@@ -793,19 +794,6 @@ long add_beneath_rule(int ll_fd, long fd, std::uint64_t allowed) {
     return rc;
 }
 
-// ---------------------------------------------------------------------------
-// mountinfo, for the recursive remount below.
-//
-// this exists because of a kernel behaviour that is very easy to get wrong: a
-// bind mount DOES NOT APPLY ITS FLAGS. `mount(src, dst, MS_BIND|MS_RDONLY)`
-// gives you a writable mount. you have to follow it with an explicit
-// MS_REMOUNT, and -- the part that actually bites -- the remount only affects
-// the top mount, not the submounts underneath it.
-//
-// so `--ro-bind /home /home` on a machine where /home/x is its own mount leaves
-// /home/x WRITABLE. that is a silent hole, and it is why this parser is here.
-// ---------------------------------------------------------------------------
-
 // may an optional bind fail this way? only when there is nothing at the path to protect: it is
 // absent, out of reach, a dead mount, or the other kind (a mask tries both). anything else (the
 // mount limit, no memory, a refusal) would leave a pin writable or a secret unmasked, unnoticed.
@@ -822,6 +810,10 @@ static_assert(nothing_there(ENOENT, false) && nothing_there(ENOTDIR, false) && n
 static_assert(!nothing_there(EINVAL, false) && !nothing_there(ENOSPC, false) && !nothing_there(ENOMEM, false) &&
               !nothing_there(EPERM, false) && !nothing_there(EPERM, true) && !nothing_there(ENOSYS, true));
 
+// a bind mount does not apply its flags: `mount(src, dst, MS_BIND|MS_RDONLY)` gives a writable
+// mount, and a plain remount reaches the top mount only, so a submount of a read-only bind
+// would stay writable. hence:
+//
 // add `add` (MS_RDONLY, NOSUID, NODEV, NOEXEC) to every mount at or under `target`, keeping
 // what each already has: mount_setattr with AT_RECURSIVE. all of them or none.
 bool remount_tree(const char* target, std::uint64_t add) {
@@ -857,6 +849,8 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
     // on the enforce op. so the compiler emits enforce's mask up front by
     // creating the ruleset before any rule: we look ahead for it here.
     int ll_fd = -1;
+    Ref withheld{};                  // landlock_withhold's sorted ids
+    std::uint32_t withheld_count = 0;
     Error fail{};
 
     auto die = [&](Errc c, const char* mech, int err) {
@@ -1497,13 +1491,14 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 std::uint32_t from = op.lo;
                 for (std::uint32_t k = 0; k < nkeep; ++k) {
                     if (keep[k] < from) continue;
-                    if (keep[k] > from)
-                        sys(SYS_close_range, static_cast<long>(from),
-                            static_cast<long>(keep[k] - 1), 0);
+                    if (keep[k] > from &&
+                        sys(SYS_close_range, static_cast<long>(from), static_cast<long>(keep[k] - 1), 0) < 0)
+                        return die(Errc::io_error, "close_range", errno);
                     from = keep[k] + 1;
                 }
-                if (from <= op.hi)
-                    sys(SYS_close_range, static_cast<long>(from), static_cast<long>(op.hi), 0);
+                if (from <= op.hi &&
+                    sys(SYS_close_range, static_cast<long>(from), static_cast<long>(op.hi), 0) < 0)
+                    return die(Errc::io_error, "close_range", errno);
                 return true;
             }
             case OpCode::set_hostname: {
@@ -1526,10 +1521,9 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 return true;
             }
             case OpCode::new_session: {
-                // setsid detaches us from the controlling terminal. it fails with
-                // EPERM if we are already a process group leader, which is
-                // harmless -- we are then already in our own session.
-                sys(SYS_setsid);
+                // detaches us from the controlling terminal. it fails for a process group
+                // leader, which may well share the caller's terminal: refuse then.
+                if (sys(SYS_setsid) < 0) return die(Errc::spawn_failed, "setsid", errno);
                 return true;
             }
             case OpCode::die_with_parent: {
@@ -1767,10 +1761,34 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                     // than refusing to start.
                     return true;
                 }
+                // the file that is there now, which need not be the one compile() saw.
+                constexpr std::uint64_t kReadFile = 1ull << 2;
+                if (withheld_count != 0 && (op.allowed & kReadFile)) {
+                    struct stat st{};
+                    if (sys(SYS_fstat, fd, reinterpret_cast<long>(&st)) < 0) {
+                        const int serr = errno;
+                        sys(SYS_close, fd);
+                        return die(Errc::io_error, "landlock_rule: fstat", serr);
+                    }
+                    const auto ids = this->blob(withheld);
+                    if (sorted_contains([&](std::size_t i) { return id_at(ids, i); }, withheld_count,
+                                        FileId{st.st_dev, st.st_ino})) {
+                        sys(SYS_close, fd);
+                        return true;   // no rule: nothing beneath it becomes readable
+                    }
+                }
                 const long rc = add_beneath_rule(ll_fd, fd, op.allowed);
                 const int err = errno;
                 sys(SYS_close, fd);
                 if (rc < 0) return die(Errc::permission_denied, "landlock_add_rule", err);
+                return true;
+            }
+            case OpCode::landlock_withhold: {
+                LandlockWithholdOp op{};
+                if (!decode(payload, op) || this->blob(op.ids).size() != op.count * sizeof(FileId))
+                    return die(Errc::invalid_policy, "landlock_withhold", 0);
+                withheld = op.ids;
+                withheld_count = op.count;
                 return true;
             }
             case OpCode::landlock_tree_rule: {

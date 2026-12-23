@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "mudbin/core/error.hpp"
+#include "mudbin/core/file_id.hpp"
 
 namespace mud {
 
@@ -152,6 +153,9 @@ enum class OpCode : std::uint16_t {
     // ~/.ssh, and following it would do exactly that, because landlock rules
     // attach to the inode the fd names. same payload as landlock_rule.
     landlock_rule_nofollow,
+    // the files no later landlock_rule may make readable, by identity: a rule names a path,
+    // and another process can put a different file there between compile() and the open.
+    landlock_withhold,
     // set a path's atime and mtime to 0, not following a final symlink. used on
     // mask objects so a masked name's stat says only that it exists.
     set_times,
@@ -213,6 +217,7 @@ constexpr Phase phase_of(OpCode c) {
         case OpCode::set_ids: return Phase::process;
         case OpCode::landlock_rule:
         case OpCode::landlock_rule_nofollow:
+        case OpCode::landlock_withhold:
         case OpCode::landlock_tree_rule:
         case OpCode::landlock_net_rule:
         case OpCode::landlock_enforce: return Phase::landlock;
@@ -252,6 +257,7 @@ constexpr const char* to_string(OpCode c) {
         case OpCode::set_ids: return "set_ids";
         case OpCode::landlock_rule: return "landlock_rule";
         case OpCode::landlock_rule_nofollow: return "landlock_rule_nofollow";
+        case OpCode::landlock_withhold: return "landlock_withhold";
         case OpCode::set_times: return "set_times";
         case OpCode::enter_tree: return "enter_tree";
         case OpCode::detach_tree: return "detach_tree";
@@ -464,6 +470,11 @@ struct SetIdsOp {
 struct LandlockRuleOp {
     Ref path;
     std::uint64_t allowed;  // landlock access bits
+};
+struct LandlockWithholdOp {
+    Ref ids;   // FileId[count], sorted
+    std::uint32_t count;
+    std::uint32_t _pad;
 };
 struct LandlockTreeRuleOp {
     Ref path;               // absolute in the tree's own view
