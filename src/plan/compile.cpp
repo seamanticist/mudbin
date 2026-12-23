@@ -383,6 +383,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             return std::unexpected(Error{Errc::unsupported, "command_tree: too many trees", 0});
         for (const auto& t : d.command_trees) {
             if (t.child_fd < 3) return std::unexpected(Error{Errc::invalid_policy, "command_tree: fd below 3", 0});
+            if (t.child_fd == d.masker_fd) return std::unexpected(Error{Errc::invalid_policy, "masker: fd taken", 0});
             // entered later by processes that cannot mount: only what a copy carries.
             for (const auto& m : t.mounts.mounts())
                 switch (m.kind) {
@@ -406,6 +407,10 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 }
         }
     }
+
+    // the masker is a child of the in-namespace shepherd, and serves the trees alone.
+    if (d.masker_fd >= 0 && (d.masker_fd < 3 || d.command_trees.empty() || d.as_pid_1 || !host.pid_namespaces))
+        return std::unexpected(Error{Errc::invalid_policy, "masker: needs command trees and a shepherd", 0});
 
     if (!d.mounts.empty() && !host.mount_namespaces && !entering_tree) {
         std::vector<FidelityNote> notes;
@@ -920,7 +925,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             b.op(OpCode::mount, MountOp{b.intern("tmpfs"), b.intern(root), b.intern("tmpfs"),
                                         b.intern("mode=0755"), kMsNosuid | kMsNodev});
             emit_mounts(t.mounts.mounts(), root, kNewRoot);
-            b.op(OpCode::detach_tree, DetachTreeOp{b.intern(root), k, t.child_fd});
+            b.op(OpCode::detach_tree, DetachTreeOp{b.intern(root), k, t.child_fd, d.masker_fd >= 0 ? 1u : 0u, 0});
         }
 
         // 4. pivot into the new tree and detach the old one.
@@ -1386,14 +1391,10 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
             // every entry NOT on a chain gets its own rule with the rights it
             // had.
             //
-            //   * moving entries to another directory (REFER) goes too. the
-            //     kernel only refuses a move that gains access for the MOVER:
-            //     a command could make a folder it cannot read, let a later
-            //     command be granted that folder, and move the secret in for
-            //     it (tree_test, code 40). mv then copies, which works only for a
-            //     file the command can read, so not one it just made here.
-            // a same-directory rename keeps the inode, and rules attach to
-            // inodes, so the new name is just as unreadable.
+            // renaming into another directory is a reparent, and the kernel refuses one that
+            // gives the file more access at the destination than it had, for the MOVER. another
+            // command may read the destination: where a tree exists, mask there instead
+            // (Policy::masker). a same-directory rename keeps the inode, and rules attach to inodes.
             //
             // this is a real limit of landlock (no negative rules, rights
             // inherit to new entries), not a shortcut. measured cost: in ONE
@@ -1417,7 +1418,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                 // reduced to read-file (see `strip_for` there). never more: a
                 // chain dir keeps everything that is safe, so ordinary work in
                 // it goes on.
-                const std::uint64_t own = rights_at(dir) & ~chain_strip[dir] & ~kLlRefer;
+                const std::uint64_t own = rights_at(dir) & ~chain_strip[dir];
                 if (own) expanded.push_back({dir, own, OpCode::landlock_rule});
                 for (const auto& name : *entries) {
                     const std::string child = dir == "/" ? "/" + name : dir + "/" + name;
@@ -1450,13 +1451,6 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         for (const auto& e : expanded) replaced_paths.insert(e.path);
         auto replaced = [&](const std::string& p) { return replaced_paths.contains(p); };
 
-        if (!d.withheld.empty()) {
-            auto ids = d.withheld;
-            std::ranges::sort(ids);
-            ids.erase(std::ranges::unique(ids).begin(), ids.end());
-            b.op(OpCode::landlock_withhold,
-                 LandlockWithholdOp{b.intern_blob(std::as_bytes(std::span{ids})), static_cast<std::uint32_t>(ids.size()), 0});
-        }
         for (const auto& g : effective.grants()) {
             if (replaced(g.path)) continue;
             // a rule may only allow what the ruleset handles. masking here
@@ -1780,6 +1774,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
 
     out.plan = std::move(*plan);
     out.plan.set_guest_is_pid_1(d.as_pid_1);
+    out.plan.set_masker_fd(d.masker_fd);
     out.guarantees = std::move(report).build();
     return out;
 }
@@ -1837,7 +1832,6 @@ SetupNeeds setup_needs(const Plan& plan) {
             case OpCode::set_rlimit:
             case OpCode::landlock_rule:
             case OpCode::landlock_rule_nofollow:
-            case OpCode::landlock_withhold:
             case OpCode::landlock_tree_rule:
             case OpCode::landlock_net_rule:
             case OpCode::landlock_enforce:

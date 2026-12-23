@@ -33,7 +33,6 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
-#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <type_traits>
 #include <utility>
@@ -849,8 +848,6 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
     // on the enforce op. so the compiler emits enforce's mask up front by
     // creating the ruleset before any rule: we look ahead for it here.
     int ll_fd = -1;
-    Ref withheld{};                  // landlock_withhold's sorted ids
-    std::uint32_t withheld_count = 0;
     Error fail{};
 
     auto die = [&](Errc c, const char* mech, int err) {
@@ -1052,14 +1049,42 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                     return die(Errc::invalid_policy, "detach_tree", 0);
                 const char* path = cstr(op.path);
                 if (!path) return die(Errc::invalid_policy, "detach_tree", 0);
-                // a detached copy made in this mount namespace, so commands still
-                // in it may copy it again (check_anonymous_mnt). pinned mount
-                // namespaces (snapd's) are dropped: they cannot enter a younger one.
-                constexpr long kSysOpenTree = 428;
-                constexpr long kOpenTreeClone = 1, kDropMntnsMounts = 1 << 2, kAtRecursive = 0x8000;
-                const long fd = sys(kSysOpenTree, AT_FDCWD, reinterpret_cast<long>(path),
-                                    kOpenTreeClone | kDropMntnsMounts | kAtRecursive | O_CLOEXEC);
-                if (fd < 0) return die(Errc::permission_denied, "detach_tree: open_tree", errno);
+                // a copy is bound to the mount namespace it was made in: nobody else may mount in
+                // it, so the masker could not. a fresh mount has no such home, and what is put in
+                // it shares that. so the guest gets a fresh one with the copy at kTreeName; its
+                // descriptor keeps both. pinned mount namespaces (snapd's) are dropped: they
+                // cannot enter a younger one.
+                constexpr long kSysOpenTree = 428, kSysMoveMount = 429, kSysFsopen = 430, kSysFsconfig = 431,
+                               kSysFsmount = 432, kSysMountSetattr = 442;
+                constexpr long kOpenTreeClone = 1, kDropMntnsMounts = 1 << 2, kAtRecursive = 0x8000,
+                               kAtEmptyPath = 0x1000, kFsCreate = 6, kMoveFromEmpty = 4;
+                struct Attr { std::uint64_t set, clear, propagation, userns_fd; };
+                const auto empty = reinterpret_cast<long>("");
+                const auto name = reinterpret_cast<long>(kTreeName);
+
+                const long copy = sys(kSysOpenTree, AT_FDCWD, reinterpret_cast<long>(path),
+                                      kOpenTreeClone | kDropMntnsMounts | kAtRecursive | O_CLOEXEC);
+                if (copy < 0) return die(Errc::permission_denied, "detach_tree: open_tree", errno);
+                if (op.shared) {
+                    const Attr share{0, 0, MS_SHARED, 0};
+                    if (sys(kSysMountSetattr, copy, empty, kAtEmptyPath | kAtRecursive,
+                            reinterpret_cast<long>(&share), static_cast<long>(sizeof share)) < 0)
+                        return die(Errc::permission_denied, "detach_tree: share", errno);
+                }
+                const long fs = sys(kSysFsopen, reinterpret_cast<long>("tmpfs"), 1 /* CLOEXEC */);
+                if (fs < 0 || sys(kSysFsconfig, fs, kFsCreate, 0, 0, 0) < 0)
+                    return die(Errc::permission_denied, "detach_tree: holder", errno);
+                const long fd = sys(kSysFsmount, fs, 1 /* CLOEXEC */, 0);
+                if (fd < 0 || sys(SYS_mkdirat, fd, name, static_cast<long>(0755)) < 0)
+                    return die(Errc::permission_denied, "detach_tree: holder", errno);
+                if (sys(kSysMoveMount, copy, empty, fd, name, kMoveFromEmpty) < 0)
+                    return die(Errc::permission_denied, "detach_tree: move", errno);
+                const Attr readonly{0xf /* rdonly, nosuid, nodev, noexec */, 0, 0, 0};
+                if (sys(kSysMountSetattr, fd, empty, kAtEmptyPath, reinterpret_cast<long>(&readonly),
+                        static_cast<long>(sizeof readonly)) < 0)
+                    return die(Errc::permission_denied, "detach_tree: holder", errno);
+                sys(SYS_close, fs);
+                sys(SYS_close, copy);
                 if (sys(SYS_umount2, reinterpret_cast<long>(path), MNT_DETACH) < 0)
                     return die(Errc::permission_denied, "detach_tree: umount", errno);
                 fds.tree_out[op.slot] = static_cast<int>(fd);
@@ -1761,34 +1786,10 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                     // than refusing to start.
                     return true;
                 }
-                // the file that is there now, which need not be the one compile() saw.
-                constexpr std::uint64_t kReadFile = 1ull << 2;
-                if (withheld_count != 0 && (op.allowed & kReadFile)) {
-                    struct stat st{};
-                    if (sys(SYS_fstat, fd, reinterpret_cast<long>(&st)) < 0) {
-                        const int serr = errno;
-                        sys(SYS_close, fd);
-                        return die(Errc::io_error, "landlock_rule: fstat", serr);
-                    }
-                    const auto ids = this->blob(withheld);
-                    if (sorted_contains([&](std::size_t i) { return id_at(ids, i); }, withheld_count,
-                                        FileId{st.st_dev, st.st_ino})) {
-                        sys(SYS_close, fd);
-                        return true;   // no rule: nothing beneath it becomes readable
-                    }
-                }
                 const long rc = add_beneath_rule(ll_fd, fd, op.allowed);
                 const int err = errno;
                 sys(SYS_close, fd);
                 if (rc < 0) return die(Errc::permission_denied, "landlock_add_rule", err);
-                return true;
-            }
-            case OpCode::landlock_withhold: {
-                LandlockWithholdOp op{};
-                if (!decode(payload, op) || this->blob(op.ids).size() != op.count * sizeof(FileId))
-                    return die(Errc::invalid_policy, "landlock_withhold", 0);
-                withheld = op.ids;
-                withheld_count = op.count;
                 return true;
             }
             case OpCode::landlock_tree_rule: {
@@ -1799,8 +1800,11 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 const char* path = cstr(op.path);
                 if (!path || path[0] != '/') return die(Errc::invalid_policy, "landlock_tree_rule", 0);
                 while (*path == '/') ++path;
-                const long fd = open_beneath(fds.tree_out[op.slot], *path ? path : ".",
+                const long tree = open_beneath(fds.tree_out[op.slot], kTreeName, O_PATH | O_CLOEXEC | O_NOFOLLOW, 0);
+                if (tree < 0) return die(Errc::io_error, "landlock_tree_rule", errno);
+                const long fd = open_beneath(static_cast<int>(tree), *path ? path : ".",
                                              O_PATH | O_CLOEXEC | O_NOFOLLOW, 0);
+                sys(SYS_close, tree);
                 if (fd < 0) return true;   // an optional mount that is not there: nothing to reach
                 const long rc = add_beneath_rule(ll_fd, fd, op.allowed);
                 const int err = errno;
@@ -1896,12 +1900,15 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 // 7.4: a brokered call a signal interrupts before the supervisor
                 // received it restarts, instead of failing EINTR in the guest.
                 constexpr unsigned long kFlagRestartBeforeRecv = 1ul << 6;
+                // and once received it waits for the answer: the supervisor may already have done
+                // the work, and a call repeated after a signal would do it twice.
+                constexpr unsigned long kFlagWaitKillableRecv = 1ul << 5;
 #ifdef SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV
                 static_assert(kFlagRestartBeforeRecv == SECCOMP_FILTER_FLAG_RESTART_BEFORE_RECV);
 #endif
                 if (op.flags & 1u) {
                     long lfd = sys(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
-                                   static_cast<long>(kFlagNewListener | kFlagRestartBeforeRecv),
+                                   static_cast<long>(kFlagNewListener | kFlagRestartBeforeRecv | kFlagWaitKillableRecv),
                                    reinterpret_cast<long>(&prog));
                     if (lfd < 0)
                         return die(Errc::permission_denied, "seccomp: new_listener", errno);

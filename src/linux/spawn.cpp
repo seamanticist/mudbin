@@ -1,5 +1,6 @@
 #include "mudbin/plan/spawn.hpp"
 
+#include "masker.hpp"
 #include "setup_report.hpp"
 
 
@@ -93,7 +94,10 @@ std::string_view static_mechanism(const char* got) noexcept {
         "clone3",
         "close_range",
         "detach_tree",
+        "detach_tree: holder",
+        "detach_tree: move",
         "detach_tree: open_tree",
+        "detach_tree: share",
         "detach_tree: umount",
         "die_with_parent",
         "drop_caps",
@@ -119,7 +123,6 @@ std::string_view static_mechanism(const char* got) noexcept {
         "landlock_restrict_self",
         "landlock_rule: fstat",
         "landlock_tree_rule",
-        "landlock_withhold",
         "loopback_up",
         "loopback_up: bind",
         "loopback_up: get",
@@ -128,6 +131,7 @@ std::string_view static_mechanism(const char* got) noexcept {
         "loopback_up: listen socket",
         "loopback_up: set",
         "loopback_up: socket",
+        "masker: start",
         "mdwe",
         "microvm backend not implemented",
         "mkdir",
@@ -524,6 +528,44 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                 if (WIFSIGNALED(wst)) ::_exit(128 + WTERMSIG(wst));
                 ::_exit(WIFEXITED(wst) ? WEXITSTATUS(wst) : 1);
             }
+            // plain stores, no libc: we are post-fork.
+            const auto blank_argv = [&] {
+                if (arg_start == 0 || arg_end <= arg_start || arg_end - arg_start >= (1u << 20)) return;
+                auto* p = reinterpret_cast<volatile char*>(arg_start);
+                for (std::uintptr_t k = 0; k < arg_end - arg_start; ++k) p[k] = 0;
+            };
+            // the masker, a process of its own: pid 1 has every capability and no filter. it
+            // says when it is confined, and only then is there a guest.
+            if (plan.masker_fd() >= 0) {
+                int pair[2] = {-1, -1}, said = 0;
+                pid_t masker = -1;
+                bool up = ::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0;
+                if (up) masker = static_cast<pid_t>(::syscall(SYS_clone3, &fa, sizeof fa));
+                if (masker == 0) {
+                    close_inherited(pair[1]);
+                    blank_argv();
+                    detail::run_masker(pair[1]);
+                }
+                up = up && masker > 0;
+                if (!up) said = errno;
+                if (up) {
+                    ::close(pair[1]);
+                    ssize_t n;
+                    do n = ::read(pair[0], &said, sizeof said);
+                    while (n < 0 && errno == EINTR);
+                    if (n != static_cast<ssize_t>(sizeof said)) said = EPIPE;
+                }
+                if (said != 0) {
+                    f.stage = 0;
+                    f.sys_errno = said;
+                    for (int k = 0; k < 13; ++k) f.mech[k] = "masker: start"[k];
+                    ssize_t ig = ::write(report[1], &f, sizeof f);
+                    (void)ig;
+                    ::_exit(kExitPlanFailed);
+                }
+                afds.masker = pair[0];
+                afds.preserved[kMaxPreservedFds - 1] = static_cast<std::uint32_t>(pair[0]);
+            }
             // `inner` is the first process in the namespace, so it is pid 1.
             // pid 1 ignores every signal it has no handler for, including
             // SIGKILL from inside the namespace, so a guest running here could
@@ -552,12 +594,8 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                     ::close(report[1]);
                     close_inherited(shepherd_keep_fd);
                     // blank the argv we inherited, so /proc/1/cmdline inside the
-                    // sandbox reads empty instead of the supervisor's command
-                    // line. plain stores, no libc: we are post-fork.
-                    if (arg_start != 0 && arg_end > arg_start && arg_end - arg_start < (1u << 20)) {
-                        auto* p = reinterpret_cast<volatile char*>(arg_start);
-                        for (std::uintptr_t k = 0; k < arg_end - arg_start; ++k) p[k] = 0;
-                    }
+                    // sandbox reads empty instead of the supervisor's command line.
+                    blank_argv();
                     ::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);   // and no ptrace into it
                     // when the outer process dies (the runner's SIGKILL on a
                     // timeout), die too: pid 1 going takes the whole namespace
@@ -742,12 +780,14 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         // dup2 lands, so no assignment can clobber a source that has not been
         // consumed yet.
         {
-            Command::FdMap maps[Command::kMaxFdMaps + kMaxCommandTrees];
+            // stdio, the caller's, the trees, the masker's socket.
+            constexpr int kMaps = 3 + Command::kMaxFdMaps + static_cast<int>(kMaxCommandTrees) + 1;
+            Command::FdMap maps[kMaps];
             int n = 0;
             // stdio shorthand expands first, so an explicit fds[] entry for the
             // same child_fd wins by being applied later.
             auto add = [&](int parent, int child) {
-                if (parent == -1 || n >= Command::kMaxFdMaps + static_cast<int>(kMaxCommandTrees)) return;
+                if (parent == -1 || n >= kMaps) return;
                 maps[n].parent_fd = parent;
                 maps[n].child_fd = child;
                 ++n;
@@ -768,6 +808,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
             // the command trees this plan detached (Policy::command_tree).
             for (std::uint32_t t = 0; t < kMaxCommandTrees; ++t)
                 if (afds.tree_out[t] >= 0) add(afds.tree_out[t], afds.tree_out_child[t]);
+            add(afds.masker, plan.masker_fd());
 
             int highest = 2;
             for (int i = 0; i < n; ++i)

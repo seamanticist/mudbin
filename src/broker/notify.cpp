@@ -140,24 +140,16 @@ Status Listener::respond(const Request& req, const Decision& d) {
 
     NotifResp resp{};
     resp.id = req.id;
-    if (d.kind == Decision::Kind::allow) {
-        // SECCOMP_USER_NOTIF_FLAG_CONTINUE == 1: let the kernel perform the
-        // syscall as written.
-        //
-        // WORTH KNOWING: the kernel documents this as unsafe for any syscall
-        // whose arguments are pointers, because between our decision and the
-        // kernel's read the guest can change them. we expose it anyway because
-        // it is sound for scalar-only syscalls, and the header says which is
-        // which -- but this is exactly the trap the comment up there warns about.
-        resp.flags = 1;
-        resp.val = 0;
-        resp.error = 0;
-    } else {
-        // a denial needs no CONTINUE: we supply the errno and the syscall never
-        // runs, so there is no TOCTOU window at all.
-        resp.flags = 0;
-        resp.val = 0;
-        resp.error = -d.error;
+    switch (d.kind) {
+        case Decision::Kind::allow:
+            // SECCOMP_USER_NOTIF_FLAG_CONTINUE: the kernel performs the syscall as written. it
+            // reads the guest's memory again, so a decision that rested on a string there does
+            // not hold: sound for scalars, or where the kernel's own answer is the right one.
+            resp.flags = 1;
+            break;
+        case Decision::Kind::deny: resp.error = -d.error; break;
+        case Decision::Kind::done: resp.val = d.value; break;
+        case Decision::Kind::inject_fd: break;   // answered above
     }
 
     if (notif_ioctl(fd_.get(), kNotifSend, &resp) < 0)

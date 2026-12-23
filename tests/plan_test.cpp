@@ -963,6 +963,16 @@ int main() {
         HostCapabilities mountless = HostCapabilities::modern_linux();
         mountless.mount_namespaces = false;
         CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").command_tree(tree, 3).seal(), mountless).has_value());
+        // a masker serves command trees, on a descriptor of its own, beside a shepherd.
+        const HostCapabilities able = HostCapabilities::modern_linux();
+        const auto with = [&] {
+            return Policy<Draft>{}.dev_bind("/", "/").command_tree(tree, 3).syscall_profile(profiles::compiler());
+        };
+        CHECK(compile(with().masker(4).seal(), able).has_value());
+        CHECK(!compile(with().masker(3).seal(), able).has_value());
+        CHECK(!compile(with().masker(1).seal(), able).has_value());
+        CHECK(!compile(with().masker(4).as_pid_1().seal(), able).has_value());
+        CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").masker(4).syscall_profile(profiles::compiler()).seal(), able).has_value());
         CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").command_tree(tree, 1).seal(),
                        HostCapabilities::modern_linux()).has_value());
         const auto overlaid = Policy<Draft>{}.tmp_overlay({"/usr"}, "/usr").seal();

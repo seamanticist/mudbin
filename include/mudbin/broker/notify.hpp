@@ -105,16 +105,19 @@ struct Decision {
         // syscall's return value in the guest. this is the shape that makes
         // brokering safe for anything involving a pointer.
         inject_fd,
+        // the supervisor already did the work: the syscall does not run and returns `value`.
+        done,
     };
 
     Kind kind{Kind::deny};
     int error{1};            // deny: the errno to report (default EPERM)
-    std::int64_t value{0};   // allow/inject: the value the guest should see
+    std::int64_t value{0};   // done: what the guest's call returns
     int injected_fd{-1};     // inject_fd: OUR descriptor, installed in the guest
 
     static Decision allow_it() { return {Kind::allow, 0, 0, -1}; }
     static Decision deny_it(int err = 1) { return {Kind::deny, err, 0, -1}; }
     static Decision give_fd(int fd) { return {Kind::inject_fd, 0, 0, fd}; }
+    static Decision did_it(std::int64_t value = 0) { return {Kind::done, 0, value, -1}; }
 };
 
 // the supervisor's decision function. as far as the broker is concerned it is

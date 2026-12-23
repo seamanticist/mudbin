@@ -26,7 +26,6 @@
 #include <vector>
 
 #include "mudbin/core/error.hpp"
-#include "mudbin/core/file_id.hpp"
 
 namespace mud {
 
@@ -153,9 +152,6 @@ enum class OpCode : std::uint16_t {
     // ~/.ssh, and following it would do exactly that, because landlock rules
     // attach to the inode the fd names. same payload as landlock_rule.
     landlock_rule_nofollow,
-    // the files no later landlock_rule may make readable, by identity: a rule names a path,
-    // and another process can put a different file there between compile() and the open.
-    landlock_withhold,
     // set a path's atime and mtime to 0, not following a final symlink. used on
     // mask objects so a masked name's stat says only that it exists.
     set_times,
@@ -217,7 +213,6 @@ constexpr Phase phase_of(OpCode c) {
         case OpCode::set_ids: return Phase::process;
         case OpCode::landlock_rule:
         case OpCode::landlock_rule_nofollow:
-        case OpCode::landlock_withhold:
         case OpCode::landlock_tree_rule:
         case OpCode::landlock_net_rule:
         case OpCode::landlock_enforce: return Phase::landlock;
@@ -257,7 +252,6 @@ constexpr const char* to_string(OpCode c) {
         case OpCode::set_ids: return "set_ids";
         case OpCode::landlock_rule: return "landlock_rule";
         case OpCode::landlock_rule_nofollow: return "landlock_rule_nofollow";
-        case OpCode::landlock_withhold: return "landlock_withhold";
         case OpCode::set_times: return "set_times";
         case OpCode::enter_tree: return "enter_tree";
         case OpCode::detach_tree: return "detach_tree";
@@ -355,6 +349,8 @@ struct DetachTreeOp {
     Ref path;
     std::uint32_t slot;   // < kMaxCommandTrees
     std::int32_t child_fd;
+    std::uint32_t shared;   // 1: later mounts in the tree reach the copies commands run in
+    std::uint32_t _pad;
 };
 struct CloseRangeOp {
     std::uint32_t lo;
@@ -389,6 +385,8 @@ inline constexpr std::uint32_t kProxyListenFdSentinel = 0xfffffffbu;
 // the detached command trees (detach_tree), kept until they are placed at
 // their child numbers just before exec. slot N is kTreeFdSentinelBase + N.
 inline constexpr std::uint32_t kMaxCommandTrees = 2;
+// where the tree is, inside the descriptor the guest gets for it (Policy::command_tree).
+inline constexpr const char* kTreeName = "tree";
 inline constexpr std::uint32_t kTreeFdSentinelBase = 0xfffffff8u;
 
 // descriptors the CALLER asked to carry into the guest (Command::fds and the
@@ -400,8 +398,8 @@ inline constexpr std::uint32_t kTreeFdSentinelBase = 0xfffffff8u;
 // the report and relay pipes work. without this the close sweep runs first and
 // the pipe an embedder is polling is already gone by the time the child reaches
 // exec, which presents as a command that produces no output at all.
-inline constexpr std::uint32_t kPreservedFdSentinelBase = 0xfffffff0u;
-inline constexpr std::uint32_t kMaxPreservedFds = 8;
+inline constexpr std::uint32_t kPreservedFdSentinelBase = 0xffffffe0u;
+inline constexpr std::uint32_t kMaxPreservedFds = 12;   // stdio, Command::fds, the masker's socket
 // proof: by construction -- the sentinel ranges are disjoint and below the single ones.
 static_assert(kPreservedFdSentinelBase + kMaxPreservedFds <= kTreeFdSentinelBase &&
               kTreeFdSentinelBase + kMaxCommandTrees <= kProxyListenFdSentinel);
@@ -421,6 +419,7 @@ struct ApplyFds {
     std::uint32_t preserved[kMaxPreservedFds] = {
         0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
         0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+        0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
     };
     int notify_fd = -1;
     // the prebuilt tree enter_tree copies (Command::tree_fd); -1 when none.
@@ -428,6 +427,8 @@ struct ApplyFds {
     // detach_tree's descriptors and where each must land in the guest.
     int tree_out[kMaxCommandTrees] = {-1, -1};
     int tree_out_child[kMaxCommandTrees] = {-1, -1};
+    // the guest's end of its masker's socket; it lands at Plan::masker_fd().
+    int masker = -1;
     // the guest-side proxy listener opened by loopback_up, and the port the
     // kernel chose for it. -1/0 when the plan did not ask for one.
     int proxy_listen_fd = -1;
@@ -470,11 +471,6 @@ struct SetIdsOp {
 struct LandlockRuleOp {
     Ref path;
     std::uint64_t allowed;  // landlock access bits
-};
-struct LandlockWithholdOp {
-    Ref ids;   // FileId[count], sorted
-    std::uint32_t count;
-    std::uint32_t _pad;
 };
 struct LandlockTreeRuleOp {
     Ref path;               // absolute in the tree's own view
@@ -633,11 +629,16 @@ class Plan {
     bool guest_is_pid_1() const { return guest_is_pid_1_; }
     void set_guest_is_pid_1(bool v) { guest_is_pid_1_ = v; }
 
+    // where the guest finds the socket of its masker (Policy::masker); -1: it has none.
+    int masker_fd() const { return masker_fd_; }
+    void set_masker_fd(int fd) { masker_fd_ = fd; }
+
   private:
     friend class PlanBuilder;
     std::vector<std::byte> arena_;
     std::uint32_t ops_off_{0};  // strings are interned below this point
     bool guest_is_pid_1_{false};
+    int masker_fd_{-1};
 };
 
 // ---------------------------------------------------------------------------

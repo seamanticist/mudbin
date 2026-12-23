@@ -11,13 +11,11 @@
 
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "mudbin/core/error.hpp"
-#include "mudbin/core/file_id.hpp"
 #include "mudbin/core/lattice.hpp"
 #include "mudbin/policy/caps.hpp"
 #include "mudbin/policy/filesystem.hpp"
@@ -98,10 +96,6 @@ struct PolicyData {
 
     std::string hostname{"sandbox"};
     std::string workdir{"/"};
-
-    // files (or folders above them) no landlock rule may make readable, whatever path it was
-    // written for. see Policy::withhold.
-    std::vector<FileId> withheld;
 
     // setsid() before exec, so the guest gets its own session and cannot reach
     // the host's controlling terminal via TIOCSTI keystroke injection -- a real
@@ -211,6 +205,7 @@ struct PolicyData {
 
     // trees built alongside this one, for commands that enter them later.
     std::vector<CommandTree> command_trees{};
+    int masker_fd{-1};   // see Policy::masker
 
     // an SELinux label for the exec'd process / for created files. not applied
     // unless the host has SELinux, and the report says so.
@@ -247,9 +242,6 @@ struct PolicyData {
                 if (a.key == b.key && a.value == b.value) r.env.push_back(a);
         r.hostname = hostname;
         r.workdir = workdir;
-        // a protection: both sides' files stay withheld.
-        r.withheld = withheld;
-        r.withheld.insert(r.withheld.end(), o.withheld.begin(), o.withheld.end());
         // both are hardening, so the meet takes whichever side asked for them:
         // composing policies must not be able to turn a protection off.
         r.new_session = new_session || o.new_session;
@@ -278,6 +270,7 @@ struct PolicyData {
         r.as_pid_1 = as_pid_1 && o.as_pid_1;
         r.enter_tree = enter_tree || o.enter_tree;
         r.command_trees = command_trees;
+        r.masker_fd = masker_fd;
         r.exec_label = exec_label;
         r.file_label = file_label;
         return r;
@@ -357,14 +350,6 @@ class Policy<Draft> {
     // punch a hole inside an already-granted subtree.
     Policy&& deny(std::string_view p) && {
         data_.fs.deny(p);
-        return std::move(*this);
-    }
-
-    // the identity half of deny(), for a denied file other processes can rename: a rule that
-    // would let the guest read `ids` is left out, even if it was meant for another file. give the
-    // file and every folder on the way to it; deny() keeps them from being moved elsewhere.
-    Policy&& withhold(std::span<const FileId> ids) && {
-        data_.withheld.insert(data_.withheld.end(), ids.begin(), ids.end());
         return std::move(*this);
     }
 
@@ -687,9 +672,17 @@ class Policy<Draft> {
     }
 
     // build `tree`'s mounts too, inside this policy's new root so they see what
-    // it binds, and hand the guest a detached copy at `child_fd`. the guest
-    // passes it as Command::tree_fd to commands compiled with enter_tree().
+    // it binds, and hand the guest a detached copy: kTreeName (plan.hpp) inside `child_fd`. the
+    // guest opens it O_PATH as Command::tree_fd for commands compiled with enter_tree(), and
+    // keeps child_fd open: the tree is gone when it closes.
     Policy&& command_tree(const Policy<Sealed>& tree, int child_fd) &&;
+
+    // a process beside the guest that covers files in the command trees later, for a guest that
+    // cannot mount. the guest finds its socket at `child_fd`; see plan/masker.hpp.
+    Policy&& masker(int child_fd) && {
+        data_.masker_fd = child_fd;
+        return std::move(*this);
+    }
 
     // the tree is prebuilt and handed over as Command::tree_fd; see PolicyData.
     Policy&& enter_tree() && {

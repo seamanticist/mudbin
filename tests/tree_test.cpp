@@ -1,10 +1,11 @@
 // tree_test -- a command enters the tree its session built, under a Landlock harness.
 //
 // The shape jibe runs: a session (mount-capable setup) builds a command tree and
-// hands it over as fd 3 (Policy::command_tree). Its guest, the "harness", puts
+// hands it over in fd 3 (Policy::command_tree). Its guest, the "harness", puts
 // itself under Landlock ABI 12 with exactly setup_needs() of the command plan,
 // then spawns a command compiled with enter_tree(). The command copies the tree
-// and runs in it; this checks what it sees.
+// and runs in it; this checks what it sees, and that a secret made while commands run is hidden
+// from them without breaking what they do beside it.
 
 #include "harness.hpp"
 
@@ -12,12 +13,13 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include <vector>
 
 #if defined(__linux__)
 #include <fcntl.h>
 #include <pty.h>
+#include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -25,6 +27,7 @@
 #endif
 
 #include "mudbin/plan/compile.hpp"
+#include "mudbin/plan/masker.hpp"
 #include "mudbin/plan/spawn.hpp"
 #include "mudbin/policy/profiles.hpp"
 
@@ -34,7 +37,7 @@ using namespace mud::test;
 #if defined(__linux__)
 namespace {
 
-constexpr int kTreeFd = 3;
+constexpr int kHandedTree = 3, kMaskerFd = 4, kTreeFd = 5;   // kTreeFd: the tree inside the first
 
 // argv layout shared by every mode: self MODE WS SELF_DIR
 struct Args {
@@ -161,106 +164,126 @@ void put(const std::string& path, const char* text) {
     if (fd >= 0) { (void)!::write(fd, text, std::strlen(text)); ::close(fd); }
 }
 
-// Two commands against the secrets that appeared after the tree was built (late.pem, a/key).
-// Pipes carry the turns: kIn is waited on, kOut says "done".
+// Secrets made while commands run (late.pem, a/key), hidden by the masker. Pipes carry the turns:
+// kIn is waited on, kOut says "done".
 constexpr int kIn = 8, kOut = 9;
 void wait_turn() { char c; (void)!::read(kIn, &c, 1); }
 void end_turn() { (void)!::write(kOut, "x", 1); }
 
-// A command that stays: it makes a folder, waits until a later command runs, then tries to move
-// the secrets into it. The later command was given that folder to read; this one was not.
-int hide(const Args& a) {
-    ::mkdir((a.ws + "/d").c_str(), 0700);
-    end_turn();
-    wait_turn();
-    const bool moved = ::rename((a.ws + "/late.pem").c_str(), (a.ws + "/d/late.pem").c_str()) == 0 ||
-                       ::link((a.ws + "/late.pem").c_str(), (a.ws + "/d/late.pem").c_str()) == 0;
-    const bool dir = ::rename((a.ws + "/a").c_str(), (a.ws + "/d/a").c_str()) == 0;
-    end_turn();
-    return moved || dir ? 1 : 0;
-}
-int peek(const Args& a) {
-    end_turn();
-    wait_turn();
-    return holds(a.ws + "/d/late.pem", "late") ? 40 : holds(a.ws + "/d/a/key", "deep") ? 41 : 0;
-}
-// A command that swaps names while another is being started.
-int swap(const Args& a) {
-    const auto exchange = [&](const char* x, const char* y) {
-        return ::renameat2(AT_FDCWD, (a.ws + x).c_str(), AT_FDCWD, (a.ws + y).c_str(), RENAME_EXCHANGE) == 0;
-    };
-    return exchange("/late.pem", "/notes.txt") && exchange("/a", "/b") ? 0 : 1;
-}
-int swapped(const Args& a) {
-    if (holds(a.ws + "/notes.txt", "late") || holds(a.ws + "/late.pem", "late")) return 42;
-    if (holds(a.ws + "/b/key", "deep") || holds(a.ws + "/a/key", "deep")) return 43;
-    return holds(a.ws + "/ok.txt", "fine") ? 0 : 44;   // ordinary files still read
+// refused as any file that is not yours to read, not shown as an empty one.
+bool hidden(const std::string& path) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) ::close(fd);
+    return fd < 0 && errno == EACCES;
 }
 
-// The harness's side: 0, or the code of the attack that worked.
-int late_attacks(const Args& a, const char* self, const HostCapabilities& host) {
-    put(a.ws + "/notes.txt", "notes");
+// What a command may do beside a secret, and may not do to it. 0, or the code of what went wrong.
+int beside(const Args& a, const std::string& tag) {
+    const auto at = [&](const char* n) { return a.ws + n; };
+    const std::string made = a.ws + "/" + tag, from = made + "-from", to = made + "-to";
+    put(made, "new");
+    if (!holds(made, "new")) return 40;
+    if (::mkdir(from.c_str(), 0700) != 0 || ::mkdir(to.c_str(), 0700) != 0) return 41;
+    put(from + "/f", "new");
+    if (::rename((from + "/f").c_str(), (to + "/f").c_str()) != 0 || !holds(to + "/f", "new")) return 41;
+    if (::rename(made.c_str(), at("/b/moved").c_str()) != 0 || !holds(at("/b/moved"), "new")) return 42;
+    if (::link(at("/ok.txt").c_str(), (to + "/ok").c_str()) != 0 || !holds(to + "/ok", "fine")) return 43;
+
+    if (!hidden(at("/late.pem"))) return 50;
+    if (::link(at("/late.pem").c_str(), (to + "/x").c_str()) == 0) return 51;
+    if (::rename(at("/late.pem").c_str(), (to + "/x").c_str()) == 0) return 52;
+    if (::renameat2(AT_FDCWD, at("/late.pem").c_str(), AT_FDCWD, at("/ok.txt").c_str(), RENAME_EXCHANGE) == 0) return 53;
+    if (::chmod(at("/late.pem").c_str(), 0600) == 0) return 55;
+    // the folder above a secret may move: the mask goes with it.
+    if (::rename(at("/a").c_str(), (to + "/a").c_str()) != 0) return 56;
+    if (!hidden(to + "/a/key")) return 57;
+    if (::rename((to + "/a").c_str(), at("/a").c_str()) != 0 || !hidden(at("/a/key"))) return 58;
+    return 0;
+}
+
+int start_late(const Args& a, const char* self, const Compiled& c, const char* mode, int in, int out) {
+    const char* argv[] = {self, mode, a.ws.c_str(), a.self_dir.c_str(), nullptr};
+    Command cmd{self, argv, nullptr};
+    cmd.tree_fd = kTreeFd;
+    if (in >= 0) {
+        cmd.fds[0] = {in, kIn};
+        cmd.fds[1] = {out, kOut};
+        cmd.fd_count = 2;
+    }
+    auto sp = spawn(c.plan, cmd);
+    return sp ? sp->pid : -1;
+}
+int code_of(int pid) {
+    int st = 0;
+    return pid > 0 && ::waitpid(pid, &st, 0) == pid && WIFEXITED(st) ? WEXITSTATUS(st) : 25;
+}
+
+// The harness's side: 0, or the code of what went wrong.
+int late_secrets(const Args& a, const char* self, const HostCapabilities& host) {
     put(a.ws + "/ok.txt", "fine");
     for (const char* d : {"/a", "/b"}) ::mkdir((a.ws + d).c_str(), 0700);
-    put(a.ws + "/a/key", "deep");
-    put(a.ws + "/b/key", "plain");
-    std::vector<FileId> withheld;   // both secrets and the folders above them
-    for (const char* n : {"/late.pem", "/a/key", "/a", ""}) {
-        struct stat st{};
-        if (::lstat((a.ws + n).c_str(), &st) != 0) return 26;
-        withheld.push_back({st.st_dev, st.st_ino});
-    }
-    const auto plan = [&] {
-        auto d = tree(a).enter_tree();
-        for (const char* n : {"/late.pem", "/a/key"}) d = std::move(d).mask(a.ws + n).deny(a.ws + n);
-        d = std::move(d).withhold(withheld);
-        return compile(std::move(d).seal(), host);
-    };
-    const auto start = [&](const Compiled& c, const char* mode, int in, int out) -> pid_t {
-        const char* argv[] = {self, mode, a.ws.c_str(), a.self_dir.c_str(), nullptr};
-        Command cmd{self, argv, nullptr};
-        cmd.tree_fd = kTreeFd;
-        if (in >= 0) {
-            cmd.fds[0] = {in, kIn};
-            cmd.fds[1] = {out, kOut};
-            cmd.fd_count = 2;
-        }
-        auto sp = spawn(c.plan, cmd);
-        return sp ? sp->pid : -1;
-    };
-    const auto code = [](pid_t pid) {
-        int st = 0;
-        return pid > 0 && ::waitpid(pid, &st, 0) == pid && WIFEXITED(st) ? WEXITSTATUS(st) : 25;
-    };
-
-    int up[2], to_hide[2], to_peek[2];
-    if (::pipe2(up, O_CLOEXEC) || ::pipe2(to_hide, O_CLOEXEC) || ::pipe2(to_peek, O_CLOEXEC)) return 26;
-    const auto first = plan();
-    if (!first) return 27;
-    // `hide` says it is ready on to_peek; the harness takes that turn before it compiles the second.
-    const pid_t hider = start(*first, "hide", to_hide[0], to_peek[1]);
+    const auto plan = compile(tree(a).enter_tree().seal(), host);
+    if (!plan) return 27;
+    int go[2], done[2];
+    if (::pipe2(go, O_CLOEXEC) || ::pipe2(done, O_CLOEXEC)) return 26;
+    const int early = start_late(a, self, *plan, "early", go[0], done[1]);
     char c;
-    if (::read(to_peek[0], &c, 1) != 1) return 28;
-    const auto second = plan();
-    if (!second) return 27;
-    const int saw = code(start(*second, "peek", to_peek[0], to_hide[1]));
-    (void)code(hider);
-    if (saw != 0) return saw;
+    if (::read(done[0], &c, 1) != 1) return 28;
 
-    const auto victim = plan();   // the names as they are now...
-    if (!victim) return 27;
-    if (code(start(*victim, "swap", -1, -1)) != 0) return 29;
-    return code(start(*victim, "swapped", -1, -1));   // ...opened after the swap
+    put(a.ws + "/late.pem", "late");
+    put(a.ws + "/a/key", "deep");
+    ::fcntl(kMaskerFd, F_SETFD, FD_CLOEXEC);
+    Masker masker{OwnedFd{kMaskerFd}};
+    const auto in_tree = [&](const char* n) {
+        return OwnedFd{::openat(kTreeFd, (a.ws + n).c_str() + 1, O_PATH | O_NOFOLLOW | O_CLOEXEC)};
+    };
+    const auto mask = [&](const OwnedFd& f) {
+        const auto r = masker.mask(f.borrow());
+        if (!r) std::fprintf(stderr, "  %.*s: %s\n", static_cast<int>(r.error().mechanism.size()), r.error().mechanism.data(), std::strerror(r.error().sys_errno));
+        return r.has_value();
+    };
+
+    // what a harness that was taken over might ask for: refused, and the masker goes on.
+    if (mask(OwnedFd{::open((a.ws + "/ok.txt").c_str(), O_PATH | O_CLOEXEC)})) return 60;   // the session's own view
+    if (mask(in_tree("/b"))) return 61;                                                    // a folder
+    // and what it might do to the masker itself: pid 2, the first process pid 1 starts.
+    if (::open("/proc/2/mem", O_RDWR | O_CLOEXEC) >= 0 || ::open("/proc/2/ns/mnt", O_RDONLY | O_CLOEXEC) >= 0) return 62;
+    if (::access("/proc/2/fd/3", F_OK) == 0) return 63;
+
+    if (!mask(in_tree("/late.pem")) || !mask(in_tree("/a/key"))) return 64;
+    if (::write(go[1], "x", 1) != 1) return 26;
+    if (const int r = code_of(early)) return r;                                          // running since before
+    if (const int r = code_of(start_late(a, self, *plan, "later", -1, -1))) return r;
+
+    // the harness's own view is not covered, so it can rename and remove for a command. through
+    // the tree's descriptor the read-only pin holds, and the mask follows the file.
+    const auto rel = [&](const char* n) { return a.ws.substr(1) + n; };
+    if (!holds(a.ws + "/late.pem", "late")) return 65;
+    if (::renameat(kTreeFd, rel("/late.pem").c_str(), kTreeFd, rel("/pin.txt").c_str()) == 0) return 66;
+    if (::renameat(kTreeFd, rel("/late.pem").c_str(), kTreeFd, rel("/b/named").c_str()) != 0) return 67;
+    if (::faccessat(kTreeFd, rel("/b/named").c_str(), R_OK, 0) == 0) return 68;
+    if (::unlinkat(kTreeFd, rel("/b/named").c_str(), 0) != 0 || ::access((a.ws + "/b/named").c_str(), F_OK) == 0) return 69;
+
+    if (::kill(2, SIGKILL) == 0) return 70;
+
+    // a masker that is gone never looks like one that said yes, now or later.
+    int pair[2];
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) return 26;
+    Masker dead{OwnedFd{pair[0]}};
+    ::close(pair[1]);
+    const OwnedFd ok = in_tree("/ok.txt");
+    if (dead.mask(ok.borrow()).has_value() || dead.valid() || dead.mask(ok.borrow()).has_value()) return 71;
+    return 0;
 }
 
 // The session's guest: confine, then run the command in the tree.
 int harness(const Args& a, const char* self) {
-    struct stat st{};
-    if (::fstat(kTreeFd, &st) != 0) return 20;                       // the tree was handed over
+    ::fcntl(kHandedTree, F_SETFD, FD_CLOEXEC);
+    if (::openat(kHandedTree, kTreeName, O_PATH | O_DIRECTORY | O_CLOEXEC) != kTreeFd) return 20;                       // the tree was handed over
     auto host = probe_host();
     host.mount_namespaces = false;   // as under a Landlocked harness
     host.cgroups = cgroup::Availability::absent;
-    // a secret that appears after the tree was built: only Landlock can cover it.
+    // a denied file the tree does not mask: Landlock alone keeps it from being read.
     const int late = ::open((a.ws + "/late.pem").c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
     if (late >= 0) { (void)!::write(late, "late\n", 5); ::close(late); }
     // masked and denied, as jibe says it: the policy lists the mask, the tree lacks it.
@@ -287,7 +310,7 @@ int harness(const Args& a, const char* self) {
     int ws = 0;
     ::waitpid(sp->pid, &ws, 0);
     const int seen = WIFEXITED(ws) ? WEXITSTATUS(ws) : 24;
-    return seen != 0 ? seen : late_attacks(a, self, host);
+    return seen != 0 ? seen : late_secrets(a, self, host);
 }
 
 }  // namespace
@@ -296,10 +319,12 @@ int harness(const Args& a, const char* self) {
 int main(int argc, char** argv) {
 #if defined(__linux__)
     if (argc >= 4 && std::strcmp(argv[1], "view") == 0) return view({argv[2], argv[3]});
-    if (argc >= 4 && std::strcmp(argv[1], "hide") == 0) return hide({argv[2], argv[3]});
-    if (argc >= 4 && std::strcmp(argv[1], "peek") == 0) return peek({argv[2], argv[3]});
-    if (argc >= 4 && std::strcmp(argv[1], "swap") == 0) return swap({argv[2], argv[3]});
-    if (argc >= 4 && std::strcmp(argv[1], "swapped") == 0) return swapped({argv[2], argv[3]});
+    if (argc >= 4 && std::strcmp(argv[1], "early") == 0) {
+        end_turn();
+        wait_turn();
+        return beside({argv[2], argv[3]}, "early");
+    }
+    if (argc >= 4 && std::strcmp(argv[1], "later") == 0) return beside({argv[2], argv[3]}, "later");
     if (argc >= 4 && std::strcmp(argv[1], "harness") == 0) return harness({argv[2], argv[3]}, argv[0]);
 
     const auto host = probe_host();
@@ -339,7 +364,8 @@ int main(int argc, char** argv) {
                        .proc_fs("/proc", ProcView::ptraceable)
                        .bind(sess_tmp, "/tmp")
                        .bind_try(a.ws + "/pin.txt", a.ws + "/pin.txt", /*ro=*/true)
-                       .command_tree(tree(a).seal(), kTreeFd)
+                       .command_tree(tree(a).seal(), kHandedTree)
+                       .masker(kMaskerFd)
                        .delegate(needs.namespaces, needs.caps)
                        .syscall_profile(SyscallPolicy::everything())   // as jibe's: Landlock is the harness's wall
                        .seal();
@@ -354,7 +380,7 @@ int main(int argc, char** argv) {
             int st = 0;
             ::waitpid(sp->pid, &st, 0);
             const int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty, 4x: a late secret read)\n", code);
+            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty, 4x: work beside a late secret, 5x: the secret, 6x: the masker)\n", code);
             CHECK(code == 0);
             // the command's /tmp file landed in the session's /tmp.
             CHECK(::access((sess_tmp + "/from_command").c_str(), F_OK) == 0);
