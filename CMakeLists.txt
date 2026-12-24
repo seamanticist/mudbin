@@ -46,6 +46,7 @@ add_library(mudbin STATIC
   src/core/fd.cpp
   src/linux/apply.cpp
   src/linux/spawn.cpp
+  src/linux/helper.cpp
   src/linux/masker.cpp
 )
 target_include_directories(mudbin PUBLIC include)
