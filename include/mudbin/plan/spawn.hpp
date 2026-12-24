@@ -71,6 +71,8 @@ struct Command {
     // mount namespace) for a plan compiled with Policy::enter_tree(). the
     // CALLER owns it; the guest copies it and closes its own descriptor.
     int tree_fd{-1};
+    // the socket of the caller's proc maker, for a tree with ProcView::per_command.
+    int proc_maker_fd{-1};
 };
 
 struct Spawned {

@@ -1,6 +1,7 @@
 #include "mudbin/plan/spawn.hpp"
 
 #include "masker.hpp"
+#include "proc_maker.hpp"
 #include "setup_report.hpp"
 
 
@@ -133,6 +134,11 @@ std::string_view static_mechanism(const char* got) noexcept {
         "loopback_up: set",
         "loopback_up: socket",
         "masker: start",
+        "proc_maker: start",
+        "enter_tree",
+        "enter_tree: no proc maker",
+        "enter_tree: own proc",
+        "enter_tree: slave",
         "mdwe",
         "microvm backend not implemented",
         "mkdir",
@@ -372,6 +378,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         ApplyFds afds;
         afds.report = static_cast<std::uint32_t>(report[1]);
         afds.tree_fd = cmd.tree_fd;
+        afds.proc_maker_fd = cmd.proc_maker_fd;
         // and the broker relay, which the guest writes its listener fd number to
         // AFTER the privdrop phase that does the closing.
         if (brokering) afds.relay  = static_cast<std::uint32_t>(relay[1]);
@@ -550,17 +557,29 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
             // and SIGKILL) reach pid 1, and when pid 1 dies the kernel kills
             // everything else in the namespace, so stop/timeout still work.
             if (!plan.guest_is_pid_1()) {
-                // the masker is a process of its own: pid 1 has every capability and no filter.
+                // helpers are processes of their own: pid 1 has every capability and no filter.
                 // the guest is forked first, so it is pid 2 in every sandbox, and waits below.
-                int pair[2] = {-1, -1};
-                if (plan.masker_fd() >= 0 && ::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
+                struct Helper {
+                    int child_fd;
+                    void (*run)(int);
+                    const char* mech;
+                    int* guest_end;
+                    int pair[2];
+                } helpers[] = {
+                    {plan.masker_fd(), detail::run_masker, "masker: start", &afds.masker, {-1, -1}},
+                    {plan.proc_maker_fd(), detail::run_proc_maker, "proc_maker: start", &afds.proc_maker, {-1, -1}},
+                };
+                const auto helper_failed = [&](const Helper& h, int err) {
                     f.stage = 0;
-                    f.sys_errno = errno;
-                    for (int k = 0; k < 13; ++k) f.mech[k] = "masker: start"[k];
+                    f.sys_errno = err;
+                    for (int k = 0; h.mech[k]; ++k) f.mech[k] = h.mech[k];
                     ssize_t ig = ::write(report[1], &f, sizeof f);
                     (void)ig;
                     ::_exit(kExitPlanFailed);
-                }
+                };
+                for (auto& h : helpers)
+                    if (h.child_fd >= 0 && ::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, h.pair) != 0)
+                        helper_failed(h, errno);
                 pid_t guest = static_cast<pid_t>(::syscall(SYS_clone3, &fa, sizeof fa));
                 if (guest < 0) {
                     f.stage = 0;
@@ -572,11 +591,12 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                 }
                 if (guest > 0) {
                     // a fork that fails closes both ends below, which the guest reads as an end.
-                    if (pair[1] >= 0 && ::syscall(SYS_clone3, &fa, sizeof fa) == 0) {
-                        close_inherited(pair[1]);
-                        blank_argv();
-                        detail::run_masker(pair[1]);
-                    }
+                    for (auto& h : helpers)
+                        if (h.pair[1] >= 0 && ::syscall(SYS_clone3, &fa, sizeof fa) == 0) {
+                            close_inherited(h.pair[1]);
+                            blank_argv();
+                            h.run(h.pair[1]);
+                        }
                     ::close(report[1]);
                     close_inherited(shepherd_keep_fd);
                     // blank the argv we inherited, so /proc/1/cmdline inside the
@@ -619,24 +639,19 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
                             ::syscall(SYS_kill, guest, sig);
                     }
                 }
-                // nothing of the guest's runs before its masker says it is confined.
-                if (pair[0] >= 0) {
-                    ::close(pair[1]);
+                // nothing of the guest's runs before its helpers say they are confined.
+                std::uint32_t slot = kMaxPreservedFds;
+                for (auto& h : helpers) {
+                    if (h.pair[0] < 0) continue;
+                    ::close(h.pair[1]);
                     int said = 0;
                     ssize_t n;
-                    do n = ::read(pair[0], &said, sizeof said);
+                    do n = ::read(h.pair[0], &said, sizeof said);
                     while (n < 0 && errno == EINTR);
                     if (n != static_cast<ssize_t>(sizeof said)) said = EPIPE;
-                    if (said != 0) {
-                        f.stage = 0;
-                        f.sys_errno = said;
-                        for (int k = 0; k < 13; ++k) f.mech[k] = "masker: start"[k];
-                        ssize_t ig = ::write(report[1], &f, sizeof f);
-                        (void)ig;
-                        ::_exit(kExitPlanFailed);
-                    }
-                    afds.masker = pair[0];
-                    afds.preserved[kMaxPreservedFds - 1] = static_cast<std::uint32_t>(pair[0]);
+                    if (said != 0) helper_failed(h, said);
+                    *h.guest_end = h.pair[0];
+                    afds.preserved[--slot] = static_cast<std::uint32_t>(h.pair[0]);
                 }
             }
             // grandchild: finish the plan.
@@ -785,8 +800,8 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
         // dup2 lands, so no assignment can clobber a source that has not been
         // consumed yet.
         {
-            // stdio, the caller's, the trees, the masker's socket.
-            constexpr int kMaps = 3 + Command::kMaxFdMaps + static_cast<int>(kMaxCommandTrees) + 1;
+            // stdio, the caller's, the trees, two helpers' sockets.
+            constexpr int kMaps = 3 + Command::kMaxFdMaps + static_cast<int>(kMaxCommandTrees) + 2;
             Command::FdMap maps[kMaps];
             int n = 0;
             // stdio shorthand expands first, so an explicit fds[] entry for the
@@ -814,6 +829,7 @@ Result<Spawned> spawn_in(const Plan& plan, const Command& cmd, const cgroup::Gro
             for (std::uint32_t t = 0; t < kMaxCommandTrees; ++t)
                 if (afds.tree_out[t] >= 0) add(afds.tree_out[t], afds.tree_out_child[t]);
             add(afds.masker, plan.masker_fd());
+            add(afds.proc_maker, plan.proc_maker_fd());
 
             int highest = 2;
             for (int i = 0; i < n; ++i)

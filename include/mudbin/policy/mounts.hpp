@@ -15,6 +15,7 @@
 // an attacker needs to beat both.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -43,7 +44,9 @@ inline bool host_symlink_matches(const std::string& link, const std::string& tar
 // which pids a procfs mount lists. `ptraceable` is hidepid=ptraceable: a reader
 // sees only the processes it may ptrace, so under landlock a guest sees its own
 // subtree and nothing above it, without a pid namespace of its own.
-enum class ProcView : std::uint8_t { all, ptraceable };
+// `per_command`, for a command tree only: the tree holds an empty folder, and each command that
+// enters it gets a /proc of its own processes there (Policy::proc_maker).
+enum class ProcView : std::uint8_t { all, ptraceable, per_command };
 
 enum class MountKind : std::uint8_t {
     bind,      // bind a host path in, read-write
@@ -248,6 +251,11 @@ class MountPlan {
         m.proc_view = view;
         mounts_.push_back(std::move(m));
         return *this;
+    }
+    bool proc_per_command() const {
+        return std::ranges::any_of(mounts_, [](const Mount& m) {
+            return m.kind == MountKind::proc && m.proc_view == ProcView::per_command;
+        });
     }
     MountPlan& dev(std::string dst = "/dev") {
         mounts_.push_back({MountKind::devtmpfs, {}, std::move(dst), 0, 0, false, {}, {}});
@@ -635,11 +643,19 @@ class MountPlan {
         std::string source;   // empty unless a bind
         friend bool operator==(const TreeGrant&, const TreeGrant&) = default;
     };
+    // the kernel joins the rights of rules for one path.
     std::vector<TreeGrant> tree_grants() const {
         const FsAuthority implied = implied_authority();
         std::vector<TreeGrant> out{{"/", FileRights{FileRights::kReadDir}, {}}};
         for (const auto& m : mounts_) {
             const std::string dest = path::normalize(m.dest);
+            // not in the tree when the rules are made, and landlock skips a folder that is
+            // covered: only the root's rule is on the walk. files to read, write and empty, no more.
+            if (m.kind == MountKind::proc && m.proc_view == ProcView::per_command) {
+                out.push_back({"/", FileRights{FileRights::read().bits() | FileRights::kWriteFile |
+                                               FileRights::kTruncate}, {}});
+                continue;
+            }
             switch (m.kind) {
                 case MountKind::bind:
                 case MountKind::bind_ro:

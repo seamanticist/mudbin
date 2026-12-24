@@ -208,7 +208,8 @@ struct PolicyData {
 
     // trees built alongside this one, for commands that enter them later.
     std::vector<CommandTree> command_trees{};
-    int masker_fd{-1};   // see Policy::masker
+    int masker_fd{-1};       // see Policy::masker
+    int proc_maker_fd{-1};   // see Policy::proc_maker
 
     // an SELinux label for the exec'd process / for created files. not applied
     // unless the host has SELinux, and the report says so.
@@ -275,6 +276,7 @@ struct PolicyData {
         r.enter_tree = enter_tree || o.enter_tree;
         r.command_trees = command_trees;
         r.masker_fd = masker_fd;
+        r.proc_maker_fd = proc_maker_fd;
         r.exec_label = exec_label;
         r.file_label = file_label;
         return r;
@@ -696,6 +698,13 @@ class Policy<Draft> {
     // cannot mount. the guest finds its socket at `child_fd`; see plan/masker.hpp.
     Policy&& masker(int child_fd) && {
         data_.masker_fd = child_fd;
+        return std::move(*this);
+    }
+
+    // a second such process, that gives commands entering a tree their own /proc
+    // (ProcView::per_command). the guest passes its socket as Command::proc_maker_fd.
+    Policy&& proc_maker(int child_fd) && {
+        data_.proc_maker_fd = child_fd;
         return std::move(*this);
     }
 

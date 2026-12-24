@@ -1,3 +1,4 @@
+#include "mudbin/plan/proc_covers.hpp"
 #include "mudbin/plan/compile.hpp"
 
 #include <algorithm>
@@ -384,6 +385,9 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         for (const auto& t : d.command_trees) {
             if (t.child_fd < 3) return std::unexpected(Error{Errc::invalid_policy, "command_tree: fd below 3", 0});
             if (t.child_fd == d.masker_fd) return std::unexpected(Error{Errc::invalid_policy, "masker: fd taken", 0});
+            if (t.child_fd == d.proc_maker_fd) return std::unexpected(Error{Errc::invalid_policy, "proc_maker: fd taken", 0});
+            if (t.mounts.proc_per_command() && d.proc_maker_fd < 0)
+                return std::unexpected(Error{Errc::invalid_policy, "command_tree: its /proc needs a proc_maker", 0});
             // entered later by processes that cannot mount: only what a copy carries.
             for (const auto& m : t.mounts.mounts())
                 switch (m.kind) {
@@ -408,9 +412,14 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         }
     }
 
-    // the masker is a child of the in-namespace shepherd, and serves the trees alone.
-    if (d.masker_fd >= 0 && (d.masker_fd < 3 || d.command_trees.empty() || d.as_pid_1 || !host.pid_namespaces))
-        return std::unexpected(Error{Errc::invalid_policy, "masker: needs command trees and a shepherd", 0});
+    // the helpers are children of the in-namespace shepherd, and serve the trees alone.
+    for (const int fd : {d.masker_fd, d.proc_maker_fd})
+        if (fd >= 0 && (fd < 3 || d.command_trees.empty() || d.as_pid_1 || !host.pid_namespaces))
+            return std::unexpected(Error{Errc::invalid_policy, "helper: needs command trees and a shepherd", 0});
+    if (d.masker_fd >= 0 && d.masker_fd == d.proc_maker_fd)
+        return std::unexpected(Error{Errc::invalid_policy, "proc_maker: fd taken", 0});
+    if (d.mounts.proc_per_command() && !entering_tree)
+        return std::unexpected(Error{Errc::invalid_policy, "proc: per_command is for command trees", 0});
 
     if (!d.mounts.empty() && !host.mount_namespaces && !entering_tree) {
         std::vector<FidelityNote> notes;
@@ -629,6 +638,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                         // so mounting procfs here fails with EPERM. spawn() does a
                         // second fork after apply() for exactly this reason.
                         b.op(OpCode::mkdir_p, MkdirOp{b.intern(dst), 0755, 0});
+                        if (m.proc_view == ProcView::per_command) break;   // see enter_tree
                         const Ref proc_opts = m.proc_view == ProcView::ptraceable
                                                   ? b.intern("hidepid=ptraceable")
                                                   : Ref{};
@@ -638,14 +648,8 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
 
                         // MASK THE LEAKY ENTRIES.
                         //
-                        // a fresh procfs is namespaced for PIDs but NOT for the
-                        // kernel-global files, and several of those are a gift to an
-                        // attacker. /proc/kallsyms hands over every kernel symbol
-                        // address, which defeats KASLR and turns an unexploitable
-                        // bug into an exploitable one. bubblewrap leaves these
-                        // readable and expects the caller to think of it; the escape
-                        // corpus caught mudbin doing the same, which is how this
-                        // list exists.
+                        // the escape corpus caught mudbin leaving these readable, as
+                        // bubblewrap does. see plan/proc_covers.hpp.
                         //
                         // masking is a bind of /dev/null over the file: reads get
                         // EOF rather than EACCES, which keeps programs that
@@ -656,10 +660,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                         // corpus caught exactly that. so the write-dangerous ones get
                         // a read-only remount on top, and the read-only ones do not
                         // need it.
-                        for (const char* leak : {"kallsyms", "modules", "config.gz",
-                                                 "slabinfo", "vmallocinfo",
-                                                 "sched_debug", "timer_list",
-                                                 "kcore", "kmsg"}) {
+                        for (const char* leak : kProcReadLeaks) {
                             std::string target = dst + "/" + leak;
                             b.op(OpCode::mount,
                                  MountOp{b.intern("/dev/null"), b.intern(target), b.intern("none"),
@@ -675,9 +676,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
                         // without this a guest can write /proc/sysrq-trigger and
                         // reboot the host. the escape corpus caught it, and then
                         // caught the /dev/null version of the fix not working.
-                        for (const char* danger : {"sysrq-trigger", "sys/kernel/core_pattern",
-                                                   "sys/kernel/modprobe",
-                                                   "sys/kernel/uevent_helper"}) {
+                        for (const char* danger : kProcWriteDangers) {
                             std::string target = dst + "/" + danger;
                             b.op(OpCode::mount,
                                  MountOp{b.intern(kRoMaskFile), b.intern(target), b.intern("none"),
@@ -944,7 +943,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
         report.record(CapId::fs_write, Enforcement::strong, "mount-ns");
     }
     if (entering_tree) {
-        b.op(OpCode::enter_tree, NoNewPrivsOp{0});
+        b.op(OpCode::enter_tree, EnterTreeOp{d.mounts.proc_per_command() ? 1u : 0u, 0});
         report.record(CapId::fs_read, Enforcement::strong, "mount-ns (prebuilt tree)");
         report.record(CapId::fs_write, Enforcement::strong, "mount-ns (prebuilt tree)");
     }
@@ -1777,6 +1776,7 @@ Result<Compiled> compile(const Policy<Sealed>& policy, const HostCapabilities& h
     out.plan = std::move(*plan);
     out.plan.set_guest_is_pid_1(d.as_pid_1);
     out.plan.set_masker_fd(d.masker_fd);
+    out.plan.set_proc_maker_fd(d.proc_maker_fd);
     out.guarantees = std::move(report).build();
     return out;
 }

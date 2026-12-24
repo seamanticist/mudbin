@@ -8,19 +8,24 @@
 // from them without breaking what they do beside it.
 
 #include "harness.hpp"
+#include "../src/linux/helper.hpp"
 
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <initializer_list>
 #include <string>
 
 #if defined(__linux__)
+#include <dirent.h>
 #include <fcntl.h>
 #include <pty.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -37,7 +42,7 @@ using namespace mud::test;
 #if defined(__linux__)
 namespace {
 
-constexpr int kHandedTree = 3, kMaskerFd = 4, kTreeFd = 5;   // kTreeFd: the tree inside the first
+constexpr int kHandedTree = 3, kMaskerFd = 4, kProcMakerFd = 6, kTreeFd = 5;   // kTreeFd: the tree inside the first
 
 // argv layout shared by every mode: self MODE WS SELF_DIR
 struct Args {
@@ -52,7 +57,7 @@ constexpr SysNr kIoctl = 16;
 
 // The command tree, the same policy for the session (to build) and the harness
 // (to enter): read-only system roots, this binary, the workspace with a mask and
-// a read-only pin, and the session's /proc and /tmp.
+// a read-only pin, a /proc for each command, and the session's /tmp.
 Policy<Draft> tree(const Args& a) {
     auto calls = profiles::compiler();
     profiles::add_private_ptys(calls, kIoctl);
@@ -63,7 +68,7 @@ Policy<Draft> tree(const Args& a) {
         .bind(a.ws, a.ws)
         .mask(a.ws + "/.env")
         .ro_bind(a.ws + "/pin.txt", a.ws + "/pin.txt")
-        .bind("/proc", "/proc")
+        .proc_fs("/proc", ProcView::per_command)
         .bind("/tmp", "/tmp")
         .dev_fs("/dev")
         .workdir(a.ws)
@@ -95,6 +100,40 @@ int own_pty() {
     return read_ok ? 0 : 35;
 }
 
+// A /proc of the command's own processes: the numbers agree, nobody else is in it, what no guest
+// should read or write is covered, and there is one. 0, or a code.
+int own_proc() {
+    const auto read_some = [](const char* path) {
+        char b[16];
+        const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+        const long n = fd < 0 ? -1 : ::read(fd, b, sizeof b);
+        if (fd >= 0) ::close(fd);
+        return n;
+    };
+    const std::string me = std::to_string(::getpid());
+    char link[32]{};
+    if (::readlink("/proc/self", link, sizeof link - 1) < 0 || me != link) return 90;
+    if (read_some(("/proc/" + me + "/status").c_str()) <= 0 || read_some("/proc/meminfo") <= 0) return 91;
+    if (DIR* d = ::opendir("/proc")) {
+        int others = 0;
+        while (const dirent* e = ::readdir(d)) others += e->d_name[0] >= '0' && e->d_name[0] <= '9' && me != e->d_name;
+        ::closedir(d);
+        if (others != 0) return 92;
+    } else return 92;
+    if (read_some("/proc/kallsyms") > 0 || read_some("/proc/kcore") > 0) return 93;
+    if (::open("/proc/sysrq-trigger", O_WRONLY | O_CLOEXEC) >= 0) return 94;
+    if (read_some("/proc/sys/kernel/osrelease") <= 0) return 95;
+    struct statvfs fs{};
+    if (::statvfs("/proc/sys", &fs) != 0 || !(fs.f_flag & ST_RDONLY)) return 98;
+    const int comm = ::open("/proc/self/comm", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (comm < 0) return 96;
+    ::close(comm);
+    std::ifstream mounts("/proc/self/mountinfo");
+    int at_proc = 0;
+    for (std::string line; std::getline(mounts, line);) at_proc += line.find(" /proc ") != std::string::npos;
+    return at_proc == 1 ? 0 : 97;
+}
+
 // What the command sees. 0 = as designed; each other code names one failure.
 int view(const Args& a) {
     struct stat st{};
@@ -115,7 +154,7 @@ int view(const Args& a) {
         ::close(late);
         if (leaked) return 16;
     }
-    if (::access("/proc/self/status", R_OK) != 0) return 17;          // session procfs bound in
+    if (const int p = own_proc()) return p;
     return own_pty();
 }
 
@@ -135,14 +174,15 @@ int confine_harness(const Args& a, const SetupNeeds& needs) {
         Path p{rights, dir};
         return dir >= 0 && ::syscall(445, fd, 1, &p, 0) == 0;
     };
-    bool ok = rule(::open("/", O_PATH | O_CLOEXEC), kRead) && rule(kTreeFd, kRead) &&
+    bool ok = rule(::open("/", O_PATH | O_CLOEXEC), kRead) &&
+              rule(kTreeFd, kRead | (1ull << 1) | (1ull << 14)) &&   // write: a command's own /proc has no other rule (tree_grants)
               rule(::open(a.ws.c_str(), O_PATH | O_CLOEXEC), (1ull << 17) - 1) &&
               rule(::open("/tmp", O_PATH | O_CLOEXEC), (1ull << 17) - 1) &&
               rule(::open("/proc", O_PATH | O_CLOEXEC), (1ull << 17) - 1) &&
               rule(::open("/dev/null", O_PATH | O_CLOEXEC), kFile) &&
               rule(::openat(kTreeFd, "dev", O_PATH | O_CLOEXEC), kFile | kRead);
     struct Perm { std::uint64_t perms, allowed, quiet; };
-    const Perm ns{1, needs.namespaces.bits(), 0}, 
+    const Perm ns{1, needs.namespaces.bits(), 0},
         caps{2, needs.caps.bits() | Caps::of(cap_num::dac_read_search).bits(), 0};
     ok = ok && (ns.allowed == 0 || ::syscall(445, fd, 3, &ns, 0) == 0) &&
          (caps.allowed == 0 || ::syscall(445, fd, 4, &caps, 0) == 0);
@@ -195,6 +235,8 @@ int beside(const Args& a, const std::string& tag) {
     if (::rename(at("/late.pem").c_str(), (to + "/x").c_str()) == 0) return 52;
     if (::renameat2(AT_FDCWD, at("/late.pem").c_str(), AT_FDCWD, at("/ok.txt").c_str(), RENAME_EXCHANGE) == 0) return 53;
     if (::chmod(at("/late.pem").c_str(), 0600) == 0) return 55;
+    // no other command's /proc has landed here, whether it started before or after.
+    if (const int p = own_proc()) return p;
     // the folder above a secret may move: the mask goes with it.
     if (::rename(at("/a").c_str(), (to + "/a").c_str()) != 0) return 56;
     if (!hidden(to + "/a/key")) return 57;
@@ -206,6 +248,7 @@ int start_late(const Args& a, const char* self, const Compiled& c, const char* m
     const char* argv[] = {self, mode, a.ws.c_str(), a.self_dir.c_str(), nullptr};
     Command cmd{self, argv, nullptr};
     cmd.tree_fd = kTreeFd;
+    cmd.proc_maker_fd = kProcMakerFd;
     if (in >= 0) {
         cmd.fds[0] = {in, kIn};
         cmd.fds[1] = {out, kOut};
@@ -236,6 +279,38 @@ int opens(const Args& a) {
     if (::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) >= 0) return 82;   // no capability of its own
     if (::chmod(dir.c_str(), 0700) != 0) return 83;
     return hidden(dir + "/key") ? 0 : 84;
+}
+
+// What a harness that was taken over might ask the proc maker for: refused, and it goes on. 0, or a code.
+int bad_proc_requests() {
+    const auto ask = [](std::initializer_list<int> fds) {
+        int answer[2];
+        if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, answer) != 0) return 0;
+        int all[detail::kMaxRequestFds], n = 0;
+        for (int fd : fds) all[n++] = fd;
+        all[n++] = answer[1];
+        const bool sent = detail::send_fds(kProcMakerFd, {all, static_cast<std::size_t>(n)});
+        ::close(answer[1]);
+        const int said = sent ? detail::read_answer(answer[0]) : 0;
+        ::close(answer[0]);
+        return said;
+    };
+    const int view = ::open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC), mine = ::open("/proc/self/ns/pid", O_RDONLY | O_CLOEXEC);
+    if (view < 0 || mine < 0) return 100;
+    if (ask({mine, view}) != EPERM) return 101;       // jibe's own view
+    if (ask({kTreeFd, view}) <= 0 || ask({kTreeFd, kTreeFd}) <= 0) return 102;   // the tree, as either
+    if (ask({mine, mine}) <= 0) return 103;           // no view at all
+    if (ask({mine}) != -1) return 104;                // too few: no answer, not a wrong one
+    // an answer cannot be sent to a file: it takes only sockets.
+    int fds[3] = {mine, view, ::open("/tmp/answer", O_CREAT | O_RDWR | O_CLOEXEC, 0600)};
+    if (!detail::send_fds(kProcMakerFd, fds) || ask({mine, view}) != EPERM) return 105;
+    struct stat st{};
+    if (::fstat(fds[2], &st) != 0 || st.st_size != 0) return 105;
+    if (::open("/proc/4/mem", O_RDWR | O_CLOEXEC) >= 0 || ::kill(4, SIGKILL) == 0 || errno != EPERM) return 106;
+    char link[8]{};
+    if (::readlink("/proc/self", link, sizeof link - 1) != 1 || link[0] != '2') return 107;   // its own /proc is untouched
+    for (int fd : {view, mine, fds[2]}) ::close(fd);
+    return 0;
 }
 
 // The harness's side: 0, or the code of what went wrong.
@@ -273,7 +348,10 @@ int late_secrets(const Args& a, const char* self, const HostCapabilities& host) 
     if (::access("/proc/3/fd/3", F_OK) == 0) return 63;
 
     if (!mask(in_tree("/late.pem")) || !mask(in_tree("/a/key")) || !mask(in_tree("/keys"))) return 64;
+    // another command comes and goes while the early one runs.
+    if (const int r = code_of(start_late(a, self, *plan, "procs", -1, -1))) return r;
     if (::write(go[1], "x", 1) != 1) return 26;
+    if (const int r = bad_proc_requests()) return r;
     if (const int r = code_of(early)) return r;                                          // running since before
     if (const int r = code_of(start_late(a, self, *plan, "later", -1, -1))) return r;
 
@@ -297,6 +375,16 @@ int late_secrets(const Args& a, const char* self, const HostCapabilities& host) 
     ::close(pair[1]);
     const OwnedFd ok = in_tree("/ok.txt");
     if (dead.mask(ok.borrow()).has_value() || dead.valid() || dead.mask(ok.borrow()).has_value()) return 71;
+    // nor does a command start without its /proc.
+    const char* argv[] = {self, "procs", a.ws.c_str(), a.self_dir.c_str(), nullptr};
+    Command cmd{self, argv, nullptr};
+    cmd.tree_fd = kTreeFd;
+    if (spawn(plan->plan, cmd)) return 108;
+    int gone[2];
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, gone) != 0) return 26;
+    ::close(gone[1]);
+    cmd.proc_maker_fd = gone[0];
+    if (spawn(plan->plan, cmd)) return 109;
     return 0;
 }
 
@@ -325,6 +413,7 @@ int harness(const Args& a, const char* self) {
     const char* argv[] = {self, "view", a.ws.c_str(), a.self_dir.c_str(), nullptr};
     Command cmd{self, argv, nullptr};
     cmd.tree_fd = kTreeFd;
+    cmd.proc_maker_fd = kProcMakerFd;
     auto sp = spawn(c->plan, cmd);
     if (!sp) {
         std::fprintf(stderr, "  command: %.*s (%s)\n", static_cast<int>(sp.error().mechanism.size()),
@@ -350,6 +439,7 @@ int main(int argc, char** argv) {
     }
     if (argc >= 4 && std::strcmp(argv[1], "later") == 0) return beside({argv[2], argv[3]}, "later");
     if (argc >= 4 && std::strcmp(argv[1], "opens") == 0) return opens({argv[2], argv[3]});
+    if (argc >= 4 && std::strcmp(argv[1], "procs") == 0) return own_proc();
     if (argc >= 4 && std::strcmp(argv[1], "harness") == 0) return harness({argv[2], argv[3]}, argv[0]);
 
     const auto host = probe_host();
@@ -391,6 +481,7 @@ int main(int argc, char** argv) {
                        .bind_try(a.ws + "/pin.txt", a.ws + "/pin.txt", /*ro=*/true)
                        .command_tree(tree(a).seal(), kHandedTree)
                        .masker(kMaskerFd)
+                       .proc_maker(kProcMakerFd)
                        .carry_cap(cap_num::dac_read_search)
                        .delegate(needs.namespaces, needs.caps)
                        .syscall_profile(SyscallPolicy::everything())   // as jibe's: Landlock is the harness's wall
@@ -401,12 +492,14 @@ int main(int argc, char** argv) {
         const char* args[] = {self, "harness", a.ws.c_str(), a.self_dir.c_str(), nullptr};
         Command cmd{self, args, nullptr};
         auto sp = spawn(c->plan, cmd);
+        if (!sp) std::fprintf(stderr, "  session: %.*s (%s)\n", static_cast<int>(sp.error().mechanism.size()),
+                              sp.error().mechanism.data(), std::strerror(sp.error().sys_errno));
         CHECK(sp.has_value());
         if (sp) {
             int st = 0;
             ::waitpid(sp->pid, &st, 0);
             const int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty, 4x: work beside a late secret, 5x: the secret, 6x: the masker, 8x: a closed folder)\n", code);
+            if (code != 0) std::fprintf(stderr, "  tree_test: code %d (1x: the view, 2x: the harness, 3x: a pty, 4x: work beside a late secret, 5x: the secret, 6x: the masker, 8x: a closed folder, 9x: its /proc, 10x: the proc maker)\n", code);
             CHECK(code == 0);
             // the command's /tmp file landed in the session's /tmp.
             CHECK(::access((sess_tmp + "/from_command").c_str(), F_OK) == 0);

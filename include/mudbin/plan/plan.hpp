@@ -345,6 +345,10 @@ struct Dup2Op {
     std::int32_t from;
     std::int32_t to;
 };
+struct EnterTreeOp {
+    std::uint32_t own_proc;   // 1: ask the proc maker for a /proc in it
+    std::uint32_t _pad;
+};
 struct DetachTreeOp {
     Ref path;
     std::uint32_t slot;   // < kMaxCommandTrees
@@ -399,7 +403,7 @@ inline constexpr std::uint32_t kTreeFdSentinelBase = 0xfffffff8u;
 // the pipe an embedder is polling is already gone by the time the child reaches
 // exec, which presents as a command that produces no output at all.
 inline constexpr std::uint32_t kPreservedFdSentinelBase = 0xffffffe0u;
-inline constexpr std::uint32_t kMaxPreservedFds = 12;   // stdio, Command::fds, the masker's socket
+inline constexpr std::uint32_t kMaxPreservedFds = 13;   // stdio, Command::fds, two helpers' sockets
 // proof: by construction -- the sentinel ranges are disjoint and below the single ones.
 static_assert(kPreservedFdSentinelBase + kMaxPreservedFds <= kTreeFdSentinelBase &&
               kTreeFdSentinelBase + kMaxCommandTrees <= kProxyListenFdSentinel);
@@ -420,15 +424,18 @@ struct ApplyFds {
         0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
         0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
         0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+        0xffffffffu,
     };
     int notify_fd = -1;
     // the prebuilt tree enter_tree copies (Command::tree_fd); -1 when none.
     int tree_fd = -1;
+    int proc_maker_fd = -1;   // Command::proc_maker_fd
     // detach_tree's descriptors and where each must land in the guest.
     int tree_out[kMaxCommandTrees] = {-1, -1};
     int tree_out_child[kMaxCommandTrees] = {-1, -1};
-    // the guest's end of its masker's socket; it lands at Plan::masker_fd().
+    // the guest's ends of its helpers' sockets; they land at Plan::masker_fd() and proc_maker_fd().
     int masker = -1;
+    int proc_maker = -1;
     // the guest-side proxy listener opened by loopback_up, and the port the
     // kernel chose for it. -1/0 when the plan did not ask for one.
     int proxy_listen_fd = -1;
@@ -633,6 +640,9 @@ class Plan {
     // where the guest finds the socket of its masker (Policy::masker); -1: it has none.
     int masker_fd() const { return masker_fd_; }
     void set_masker_fd(int fd) { masker_fd_ = fd; }
+    // the same for its proc maker (Policy::proc_maker).
+    int proc_maker_fd() const { return proc_maker_fd_; }
+    void set_proc_maker_fd(int fd) { proc_maker_fd_ = fd; }
 
   private:
     friend class PlanBuilder;
@@ -640,6 +650,7 @@ class Plan {
     std::uint32_t ops_off_{0};  // strings are interned below this point
     bool guest_is_pid_1_{false};
     int masker_fd_{-1};
+    int proc_maker_fd_{-1};
 };
 
 // ---------------------------------------------------------------------------

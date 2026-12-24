@@ -16,6 +16,8 @@
 // this is why the Plan is a flat arena of POD ops: walking it needs no
 // allocation, and every string it hands to a syscall is already nul-terminated
 // inside the arena.
+#include "proc_maker.hpp"
+
 #include "mudbin/plan/plan.hpp"
 #include "netlink.hpp"
 
@@ -1028,7 +1030,11 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 return true;
             }
             case OpCode::enter_tree: {
+                EnterTreeOp op{};
+                if (!decode(payload, op)) return die(Errc::invalid_policy, "enter_tree", 0);
                 if (fds.tree_fd < 0) return die(Errc::invalid_policy, "enter_tree: no tree fd", 0);
+                if (op.own_proc && fds.proc_maker_fd < 0)
+                    return die(Errc::invalid_policy, "enter_tree: no proc maker", 0);
                 // our own copy (the source is foreign, so its mounts are locked),
                 // then step in: setns moves root and cwd to the copy's root.
                 constexpr long kSysOpenTree = 428;
@@ -1038,9 +1044,21 @@ Status Plan::apply_range(Phase first, Phase last, ApplyFds& fds) const {
                 if (ns < 0) return die(Errc::permission_denied, "enter_tree: open_tree", errno);
                 const long rc = sys(SYS_setns, ns, CLONE_NEWNS);
                 const int err = errno;
-                sys(SYS_close, ns);
                 sys(SYS_close, std::exchange(fds.tree_fd, -1));
                 if (rc < 0) return die(Errc::permission_denied, "enter_tree: setns", err);
+                if (op.own_proc) {
+                    // masks travel from the shared tree to us; what lands here must not travel back. the
+                    // kernel sees to that for a copy in another user namespace (measured, 7.4): be sure.
+                    constexpr long kSysMountSetattr = 442;
+                    const struct { std::uint64_t set, clear, propagation, userns_fd; } receive{0, 0, MS_SLAVE, 0};
+                    if (sys(kSysMountSetattr, AT_FDCWD, reinterpret_cast<long>("/"), kAtRecursive,
+                            reinterpret_cast<long>(&receive), static_cast<long>(sizeof receive)) < 0)
+                        return die(Errc::permission_denied, "enter_tree: slave", errno);
+                    const int e = detail::request_proc(fds.proc_maker_fd, static_cast<int>(ns));
+                    sys(SYS_close, std::exchange(fds.proc_maker_fd, -1));
+                    if (e != 0) return die(Errc::permission_denied, "enter_tree: own proc", e);
+                }
+                sys(SYS_close, ns);
                 return true;
             }
             case OpCode::detach_tree: {

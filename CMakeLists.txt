@@ -48,6 +48,7 @@ add_library(mudbin STATIC
   src/linux/spawn.cpp
   src/linux/helper.cpp
   src/linux/masker.cpp
+  src/linux/proc_maker.cpp
 )
 target_include_directories(mudbin PUBLIC include)
 target_compile_options(mudbin PRIVATE

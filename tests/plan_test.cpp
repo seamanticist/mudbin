@@ -977,6 +977,16 @@ int main() {
         CHECK(!compile(with().masker(1).seal(), able).has_value());
         CHECK(!compile(with().masker(4).as_pid_1().seal(), able).has_value());
         CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").masker(4).syscall_profile(profiles::compiler()).seal(), able).has_value());
+        // a /proc per command: only in a command tree, and only with someone to make it.
+        const auto each = [] { return Policy<Draft>{}.proc_fs("/proc", ProcView::per_command).syscall_profile(profiles::compiler()); };
+        const auto session = [&] {
+            return Policy<Draft>{}.dev_bind("/", "/").command_tree(each().seal(), 3).syscall_profile(profiles::compiler());
+        };
+        CHECK(compile(session().masker(4).proc_maker(5).seal(), able).has_value());
+        CHECK(!compile(session().masker(4).seal(), able).has_value());
+        CHECK(!compile(session().masker(4).proc_maker(4).seal(), able).has_value());
+        CHECK(!compile(session().proc_maker(3).seal(), able).has_value());
+        CHECK(!compile(each().seal(), able).has_value());
         CHECK(!compile(Policy<Draft>{}.dev_bind("/", "/").command_tree(tree, 1).seal(),
                        HostCapabilities::modern_linux()).has_value());
         const auto overlaid = Policy<Draft>{}.tmp_overlay({"/usr"}, "/usr").seal();
